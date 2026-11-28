@@ -1,0 +1,56 @@
+name: dolfinx_structural_mesh
+version: "0.1.0"
+description: >
+  DOLFINx (FEniCSx) Q1 FEM linear-elasticity solver with SIMP penalisation. Gradient ∂C/∂ρ
+  via dolfinx-adjoint tape replay (discrete adjoint derived at the variational level via UFL).
+build_config:
+  base_image: "condaforge/miniforge3:26.1.1-3"
+  requirements:
+    provider: conda
+  package_data:
+    - ["../../../mosaic_shared", "/tmp/mosaic_shared"]
+  custom_build_steps:
+    - "RUN /python-env/bin/pip install /tmp/mosaic_shared"
+
+metadata:
+  mosaic:
+    name: "FEniCSx"
+    backend: fenics
+    family: fem
+    scheme: "FEM Q1 linear elasticity (SIMP, dolfinx-adjoint)"
+    discretization: FE
+    numerics: "Direct (MUMPS)"
+    ad_strategy: adjoint
+    differentiable: true
+    uses_gpu: false
+    internal_dtype: float64
+    doc_url: "https://fenicsproject.org/"
+    # What it took to run DOLFINx here, beyond expressing the setup in UFL.
+    # Format: mosaic/benchmarks/core/interventions.py.
+    abstraction: framework
+    interventions:
+      - id: affine-hex-quadrature
+        title: Integrates exactly on parallelepiped hexahedra
+        level: L0
+        necessity: choice
+        what: >
+          When every input hexahedron is a parallelepiped, sets
+          quadrature_degree 2 (2x2x2 Gauss points) on the volume measure.
+          That rule is exact there, since the reference map is affine and the
+          Q1 stiffness integrand with a cellwise-constant E has degree at most
+          2 per direction. Other meshes keep UFL's estimate.
+        why:
+          structural:
+            consequences: [too-slow]
+            symptom: >
+              UFL treats every hexahedron as a trilinear map and integrates
+              the stiffness form at degree 5 (3x3x3 Gauss points) instead of
+              2.
+            notes: >
+              The same UFL estimate as in legacy FEniCS, where the same
+              change made apply plus VJP 2.25 times faster at nx = 128 (see
+              the FEniCS record). The adjoint and derivative forms
+              dolfinx-adjoint derives from the bilinear form inherit the
+              measure's metadata.
+        provenance: maintainer-authored
+    deviations: []
