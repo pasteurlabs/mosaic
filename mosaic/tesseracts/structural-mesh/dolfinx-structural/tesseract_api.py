@@ -169,7 +169,6 @@ def _tag_boundary_facets(
     Args:
         msh: DOLFINx mesh built by :func:`_build_mesh`.
         node_mask: Integer per input node; group index (1-based), 0 = none.
-            Entries beyond the number of mesh nodes (padding) are ignored.
 
     Returns:
         Facet MeshTags with value k on the facets of group k.
@@ -182,8 +181,7 @@ def _tag_boundary_facets(
     topology.create_connectivity(0, fdim)
 
     # Node mask -> vertex tags (input node index = input vertex index for Q1).
-    n_input_nodes = msh.geometry.index_map().size_global
-    mask = np.asarray(node_mask[:n_input_nodes], dtype=np.int32)
+    mask = np.asarray(node_mask, dtype=np.int32)
     marked = np.flatnonzero(mask > 0).astype(np.int64)
     entities, values = dolfinx.io.distribute_entity_data(
         msh, 0, marked.reshape(-1, 1), mask[marked]
@@ -405,16 +403,31 @@ def _unpack(inputs: InputSchema) -> tuple[np.ndarray, tuple[Any, ...]]:
     pts = np.asarray(hm.points[: hm.n_points], dtype=np.float64)
     cells = np.asarray(hm.faces[: hm.n_faces], dtype=np.int64)
     rho_values = np.asarray(inputs.rho[: hm.n_faces], dtype=np.float64)
+    # DOLFINx drops nodes no cell uses, after which the per-node boundary
+    # masks no longer line up with the mesh's input node numbering.
+    if len(np.unique(cells)) != len(pts):
+        raise ValueError(
+            "Every node in hex_mesh.points[:n_points] must belong to at least "
+            "one cell in hex_mesh.faces[:n_faces]."
+        )
+
+    def node_mask(mask: Any) -> np.ndarray:
+        """One entry per active node: padding dropped, missing entries 0."""
+        raw = np.asarray(mask if mask is not None else [], dtype=np.int64)
+        out = np.zeros(hm.n_points, dtype=np.int64)
+        n = min(hm.n_points, raw.size)
+        out[:n] = raw[:n]
+        return out
 
     bc = inputs.boundary_conditions
-    dm = np.asarray(bc.dirichlet.mask if bc.dirichlet else [], dtype=np.int64)
+    dm = node_mask(bc.dirichlet.mask if bc.dirichlet else None)
     dv = np.asarray(
         bc.dirichlet.values
         if bc.dirichlet and bc.dirichlet.values is not None
         else np.zeros((1, 3)),  # one group with zero displacement
         dtype=np.float64,
     )
-    nm = np.asarray(bc.neumann.mask if bc.neumann else [], dtype=np.int64)
+    nm = node_mask(bc.neumann.mask if bc.neumann else None)
     nv = np.asarray(
         bc.neumann.values if bc.neumann else np.zeros((0, 3)), dtype=np.float64
     )
