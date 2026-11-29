@@ -19,6 +19,7 @@ from typing import Any
 import basix.ufl
 import dolfinx
 import dolfinx.fem.petsc  # registers the PETSc backend used by LinearProblem
+import dolfinx.la.petsc
 import dolfinx_adjoint
 import numpy as np
 import pyadjoint
@@ -31,6 +32,7 @@ from mosaic_shared.problems.structural_mesh import (
 )
 from mosaic_shared.schema_types import make_differentiable
 from mpi4py import MPI
+from petsc4py import PETSc
 from pydantic import Field
 from tesseract_core.runtime import ShapeDType
 
@@ -63,14 +65,26 @@ class OutputSchema(make_differentiable(_CanonicalOutputSchema, ["compliance"])):
     """DOLFINx structural solver output schema."""
 
 
-# Sparse direct LU via MUMPS for the forward and the adjoint solve, as in the
-# FEniCS and Firedrake tesseracts.
+# Conjugate gradients with algebraic multigrid (PETSc GAMG) for the forward and
+# the adjoint solve, with the rigid-body modes as near-nullspace (see
+# `_rigid_body_modes`). The relative tolerance matches torch-fem's CG.
 _PETSC_OPTIONS = {
-    "ksp_type": "preonly",
-    "pc_type": "lu",
-    "pc_factor_mat_solver_type": "mumps",
+    "ksp_type": "cg",
+    "ksp_rtol": 1e-6,
+    "pc_type": "gamg",
+    # SOR smoothing: the default Chebyshev smoother's eigenvalue estimate is too
+    # low on near-0/1 designs, and CG then stops with an indefinite preconditioner.
+    "mg_levels_ksp_type": "richardson",
+    "mg_levels_pc_type": "sor",
     "ksp_error_if_not_converged": True,
 }
+# Direct LU with MUMPS, as in the FEniCS and Firedrake tesseracts. Uncomment to
+# compare; the rigid-body near-nullspace is then unused.
+# _PETSC_OPTIONS = {
+#     "ksp_type": "preonly",
+#     "pc_type": "lu",
+#     "pc_factor_mat_solver_type": "mumps",
+# }
 
 
 # ---------------------------------------------------------------------------
@@ -212,6 +226,26 @@ def _tag_boundary_facets(
     )
 
 
+def _rigid_body_modes(V: dolfinx.fem.FunctionSpace) -> PETSc.NullSpace:
+    """The six rigid-body modes of 3-D elasticity, orthonormalised.
+
+    Used as the near-nullspace of the stiffness matrix, from which GAMG builds
+    coarse spaces that represent translations and rotations exactly.
+    """
+    n_local = V.dofmap.index_map.size_local
+    x = V.tabulate_dof_coordinates()[:n_local]
+    basis = [dolfinx.la.vector(V.dofmap.index_map, 3) for _ in range(6)]
+    b = [vec.array.reshape(-1, 3) for vec in basis]
+    for k in range(3):  # translations
+        b[k][:n_local, k] = 1.0
+    b[3][:n_local, 0], b[3][:n_local, 1] = -x[:, 1], x[:, 0]  # rotations
+    b[4][:n_local, 1], b[4][:n_local, 2] = -x[:, 2], x[:, 1]
+    b[5][:n_local, 0], b[5][:n_local, 2] = x[:, 2], -x[:, 0]
+    dolfinx.la.orthonormalize(basis)
+    vectors = [dolfinx.la.petsc.create_vector_wrap(vec) for vec in basis]
+    return PETSc.NullSpace().create(vectors=vectors, comm=V.mesh.comm)
+
+
 # ---------------------------------------------------------------------------
 # Core solver
 # ---------------------------------------------------------------------------
@@ -339,6 +373,14 @@ def _build_reduced_functional(
         petsc_options=_PETSC_OPTIONS,
         adjoint_petsc_options=_PETSC_OPTIONS,
     )
+    # GAMG needs the rigid-body modes on both operators. dolfinx-adjoint has no
+    # public hook for the adjoint operator yet, so it is reached through the
+    # problem's (private) shared adjoint solver.
+    near_nullspace = _rigid_body_modes(V)
+    problem.A.setNearNullSpace(near_nullspace)
+    # mosaic-intervention: adjoint-near-nullspace
+    problem._get_or_build_adjoint_solver().A.setNearNullSpace(near_nullspace)
+    # mosaic-intervention-end: adjoint-near-nullspace
     problem.solve()
 
     # Compliance C = F^T U, recorded on the tape.
