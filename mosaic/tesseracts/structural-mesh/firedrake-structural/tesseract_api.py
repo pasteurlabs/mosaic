@@ -331,6 +331,21 @@ def _setup_cache_key(*arrays: np.ndarray, params: tuple[float, ...]) -> str:
     return h.hexdigest()
 
 
+def _volume_measure(pts: np.ndarray, cells: np.ndarray):
+    """Q1 stiffness with DG0 material needs two Gauss points per axis on affine HEX8 cells."""
+    vertices = pts[cells]
+    origin = vertices[:, 0]
+    edges = vertices[:, [1, 3, 4]] - origin[:, None]
+    a, b, c = edges.transpose(1, 0, 2)
+    opposite = vertices[:, [2, 5, 7, 6]] - origin[:, None]
+    predicted = np.stack((a + b, a + c, b + c, a + b + c), axis=1)
+    # A local edge scale keeps this test independent of placement and mesh grading.
+    scale = np.max(np.abs(edges), axis=(1, 2))[:, None, None]
+    if np.all(np.abs(opposite - predicted) <= 1e-10 * scale):
+        return dx(degree=2)
+    return dx
+
+
 def _build_reduced_functional(
     pts: np.ndarray,
     cells: np.ndarray,
@@ -420,6 +435,7 @@ def _build_reduced_functional(
     u = TrialFunction(V)
     v = TestFunction(V)
 
+    dx = _volume_measure(pts, cells)
     a = inner(sigma(u), epsilon(v)) * dx
 
     # ---- Neumann BCs (surface tractions, via tagged boundary IDs) --------
