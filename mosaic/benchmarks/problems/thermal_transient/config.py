@@ -225,7 +225,7 @@ problem.add_experiment(
     wrt="rho",
     reference=discrete_dloss_drho_uniform,
     plot=plot_analytic_check,
-    # Provisional, measured on Firedrake (2e-9 to 3e-8, float32 round-off).
+    # Provisional, measured on Firedrake (2e-9 to 2.3e-8, float32 round-off).
     # A continuous adjoint is O(dt) off, about 10% at 10 steps, so the absolute bound at
     # each step count follows dt and an error above it fails. No peer-median check: the
     # reference is exact, so the bounds decide, and a median over exact discrete peers
