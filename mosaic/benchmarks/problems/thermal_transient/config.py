@@ -89,7 +89,8 @@ problem = Problem(
     bc_description=(
         "The thermal-mesh slab $[0,2]\\times[0,1]$ (one HEX8 layer, $L_z = L_x/n_x$), "
         "uniform density $\\rho_0 = 0.5$ with SIMP conductivity $k(\\rho_0)$, unit heat "
-        "capacity. Dirichlet $T=0$ at $x=0$, all other faces insulated, no heat flux or "
+        "capacity with a consistent (not lumped) mass matrix. Dirichlet $T=0$ at $x=0$, "
+        "all other faces insulated, no heat flux or "
         "source. Initial temperature $T_0 = \\sin(\\pi x / 2L_x)$, so "
         "$T = T_0\\,e^{-\\lambda t}$ with $\\lambda = k (\\pi/2L_x)^2$; the end time is "
         "$t_\\text{end} = 1/\\lambda$ and $dt = t_\\text{end}/\\text{steps}$. Output: "
@@ -137,10 +138,11 @@ problem.add_ic(
 _SLAB = {"ny": None, "nz": 1, "Lx": 2.0, "Ly": 1.0, "rho_0": 0.5}
 
 # The default sweep stops at 1e4 steps so that each solver's whole problem stays inside
-# mosaic#375's CI budget (about 30 minutes per solver): on standard GitHub runners 1e4
-# steps already separates the full tapes (1040 and 921 MiB) from Revolve (396 MiB),
-# while a 1e5-step gradient alone takes 22 to 68 minutes. Append 100000 to run the top of
-# the sweep (6568 to 8865 MiB for the tapes, about 995 MiB for Revolve) outside CI.
+# mosaic#375's CI budget (about 30 minutes per solver). On standard GitHub runners, 1e4
+# steps already separates Firedrake's full tape (921 to 923 MiB) from Revolve (391 to
+# 396 MiB), while one 1e5-step gradient takes 22 to 48 minutes. Appending 100000 runs the
+# top of the sweep (6568 to 6579 MiB for the tape, 993 to 996 MiB for Revolve), beyond
+# that budget.
 _HORIZON_STEPS = [10, 100, 1000, 10000]
 
 # Forward
@@ -164,11 +166,14 @@ problem.add_experiment(
     "forward/baseline",
     agreement,
     plot_description=(
-        "$J$ against mesh resolution $N$ at 1000 steps, scored against the continuum "
+        "$J$ against mesh resolution $N$ at $10^4$ steps, scored against the continuum "
         "solution (its error is the scheme's spatial and temporal error)."
     ),
     ic={"name": "uniform", "seed": 0},
-    physics={**_SLAB, "N": [4, 8, 16, 32], "steps": 1000},
+    # 1e4 steps keeps the time error below the spatial error up to N = 32, so the
+    # observed order is the spatial one (2.0 to 2.3). At 1e3 steps the two cancel
+    # between N = 16 and 32 and the last observed order drops to 0.02.
+    physics={**_SLAB, "N": [4, 8, 16, 32], "steps": 10000},
     reference=continuum_output,
     plot=plot_agreement,
 )
@@ -216,7 +221,7 @@ problem.add_experiment(
     wrt="rho",
     reference=discrete_dloss_drho_uniform,
     plot=plot_analytic_check,
-    # Provisional, measured on Firedrake and FEniCS (2e-9 to 3e-8, float32 round-off).
+    # Provisional, measured on Firedrake (2e-9 to 3e-8, float32 round-off).
     # A continuous adjoint is O(dt) off, about 10% at 10 steps, so the absolute bound at
     # each step count follows dt and an error above it fails. No peer-median check: the
     # reference is exact, so the bounds decide, and a median over exact discrete peers
@@ -234,7 +239,7 @@ problem.add_experiment(
     plot_description=(
         "Per-solver rollout limits: the step count at first failure (out of memory, "
         "timeout), and wall time and peak memory per successful VJP, from 10 to "
-        "$10^4$ steps to a fixed end time ($10^5$ outside CI, see the config)."
+        "$10^4$ steps to a fixed end time ($10^5$ beyond the CI budget, see the config)."
     ),
     ic={"name": "uniform", "seed": 0},
     runs=[
@@ -276,7 +281,8 @@ problem.add_experiment(
         },
         {
             "name": "by_steps",
-            # Three timed trials each; 1e4 steps alone took 8 to 24 minutes per solver.
+            # Three timed trials each; 1e4 steps alone took about 8 to 10 minutes on
+            # Firedrake.
             "physics": {**_SLAB, "nx": 32, "steps": [10, 100, 1000]},
             "cost": {"n_trials": 3},
         },

@@ -22,9 +22,11 @@ thermal-mesh; with ``steps > 0`` it starts from ``initial_temperature`` and take
 
     dT/dt = div(k(rho) grad T) + source    (unit heat capacity)
 
-with the thermal-mesh boundary conditions, and reports the outputs for the final
-temperature. Tesseracts without these fields reject them (extra fields are forbidden),
-so an unsupported solver fails loudly instead of returning the steady answer.
+with the thermal-mesh boundary conditions and a consistent (not lumped) mass matrix, and
+reports the outputs for the final temperature. The thermal-transient references are exact
+for that scheme, so a lumped mass matrix is flagged by its forward and gradient checks.
+Tesseracts without these fields reject them (extra fields are forbidden), so an
+unsupported solver fails loudly instead of returning the steady answer.
 """
 
 import numpy as np
