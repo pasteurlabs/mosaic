@@ -177,9 +177,8 @@ problem.add_experiment(
     physics={**_SLAB, "N": [4, 8, 16, 32], "steps": 10000},
     reference=continuum_output,
     plot=plot_agreement,
-    # The continuum reference keeps the time error in, so a solver with another time
-    # scheme is scored on its total error. The order check gates this experiment when
-    # too few solvers run for the peer check to fire.
+    # min_order gates this experiment when too few solvers run for the peer check to
+    # fire. It holds up to N = 32 at 1e4 steps; a finer N also needs more steps.
     status_check=[median_k(3.0, floor=1e-5), min_order(1.8)],
 )
 
