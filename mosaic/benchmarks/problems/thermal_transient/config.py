@@ -33,6 +33,7 @@ from mosaic.benchmarks.core.status_checks import (
     max_rel_err,
     median_k,
     min_cosine,
+    min_order,
     rel_err_peer_outlier,
 )
 from mosaic.benchmarks.core.utils import l2_error_rel
@@ -135,7 +136,7 @@ problem.add_ic(
     plot=plot_ic,
 )
 
-_SLAB = {"ny": None, "nz": 1, "Lx": 2.0, "Ly": 1.0, "rho_0": 0.5}
+_SLAB = {"nz": 1, "Lx": 2.0, "Ly": 1.0, "rho_0": 0.5}
 
 # The default sweep stops at 1e4 steps so that each solver's whole problem stays inside
 # mosaic#375's CI budget (about 30 minutes per solver). On standard GitHub runners, 1e4
@@ -176,6 +177,10 @@ problem.add_experiment(
     physics={**_SLAB, "N": [4, 8, 16, 32], "steps": 10000},
     reference=continuum_output,
     plot=plot_agreement,
+    # The continuum reference keeps the time error in, so a solver with another time
+    # scheme is scored on its total error. The order check gates this experiment when
+    # too few solvers run for the peer check to fire.
+    status_check=[median_k(3.0, floor=1e-5), min_order(1.8)],
 )
 
 # Gradient
@@ -281,8 +286,8 @@ problem.add_experiment(
         },
         {
             "name": "by_steps",
-            # Three timed trials each; 1e4 steps alone took about 8 to 10 minutes on
-            # Firedrake.
+            # Three timed trials each, up to 1e3 steps: 1e4 steps would add about 8 to
+            # 10 minutes on Firedrake.
             "physics": {**_SLAB, "nx": 32, "steps": [10, 100, 1000]},
             "cost": {"n_trials": 3},
         },
