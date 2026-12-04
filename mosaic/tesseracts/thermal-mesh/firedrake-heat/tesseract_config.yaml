@@ -1,8 +1,10 @@
 name: firedrake_heat_thermal_mesh
 version: "0.1.0"
 description: >
-  Firedrake P1 FEM heat-conduction solver with SIMP penalisation. Gradients (∂C/∂ρ,
-  ∂C/∂source) via firedrake-adjoint, complementing the FEniCS reference.
+  Firedrake P1 FEM heat-conduction solver with SIMP penalisation, steady or with a
+  backward Euler time loop (thermal-transient). Gradients (∂C/∂ρ, ∂C/∂source) via
+  firedrake-adjoint, with optional Revolve checkpointing for the time loop,
+  complementing the FEniCS reference.
 build_config:
   base_image: "firedrakeproject/firedrake:2026.4.0"
   skip_checks: true
@@ -56,5 +58,18 @@ metadata:
               be written in UFL, which Firedrake's custom quadrature may allow,
               was not checked.
             evidence: "#162; #167, summary; #184; current form from #229."
+          heat-transient:
+            consequences: [incorrect-gradient]
+            symptom: >
+              Not measured on this setup. The transient output is the same
+              nodal sum as on heat, of the final temperature, and on heat an
+              earlier integral approximation gave gradients that did not match
+              the reported value.
+            notes: >
+              The transient solve seeds one adjoint sweep with the misfit and
+              the compliance cotangents together (a cofunction at the final
+              temperature), so both outputs share one sweep. Not measured
+              without the seed on this setup.
+            evidence: "As for heat: #162, #167, #184, #229."
         provenance: contributor
     deviations: []

@@ -119,7 +119,7 @@ mosaic/
   benchmarks/             # evaluation harness (Python package: mosaic.benchmarks)
     cli/                  # command-line interface, one module per subcommand
     core/                 # runner, config, hardware detection, solver discovery, intervention records
-    problems/             # one package per problem (ns-grid, ns-3d-grid, structural-mesh, thermal-mesh)
+    problems/             # one package per problem (ns-grid, ns-3d-grid, structural-mesh, thermal-mesh, thermal-transient)
       shared/             # suite kernels shared across problems (forward, gradient, cost, optimization, ics)
         plots/            # plotting infrastructure
   mosaic_shared/          # canonical schemas and shared types for the solvers (also pip-installable)
