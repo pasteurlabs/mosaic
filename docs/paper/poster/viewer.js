@@ -48,6 +48,17 @@ function tabs(host, items, start = 0) {
 const note = t => el('p', { className: 'note' }, t);
 const h2 = t => el('h2', { textContent: t });
 const lead = t => el('p', { className: 'lead' }, t);
+/* Collapsed block with the experiment's settings (setup.js): domain, boundary conditions, parameters, optimizer. */
+function setup(...keys) {
+  const f = document.createDocumentFragment();
+  for (const k of keys) {
+    const e = (window.SETUP || {})[k];
+    if (!e) continue;
+    const d = el('details', { className: 'setup' }, `<summary>Setup: ${e.title}</summary><dl>${e.rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>`);
+    f.append(d);
+  }
+  return f;
+}
 
 // ───────────────────────────────────────────────────────────── line chart
 function ticks(d, log) {
@@ -230,6 +241,7 @@ VIEWS.forward = { title: 'Forward accuracy', render(b) {
       lineChart(h, { series: solverSeries(T), xlog: true, ylog: true, xlabel: 'Grid size N', ylabel: 'Relative ℓ₂ error', xname: 'N' });
       const Ns = [...new Set(Object.values(T).flatMap(v => v.map(p => p[0])))].sort((a, b) => a - b);
       h.append(table(['Solver', ...Ns.map(n => 'N = ' + n)], sortSolvers(Object.keys(T)).map(s => ({ cells: [s, ...Ns.map(n => { const p = T[s].find(q => q[0] === n); return p ? fmt(p[1]) : '–'; })] }))));
+      h.append(setup('tgv'));
     }],
     ['Cylinder drag (F2)', h => {
       h.append(lead('Drag coefficient of the cylinder benchmark at 10 and 20 cells per diameter, against the reference value.'));
@@ -237,6 +249,7 @@ VIEWS.forward = { title: 'Forward accuracy', render(b) {
       rows.push({ ref: true, cells: ['Reference', '', '', fmt(ref.cd, 5), '', fmt(ref.dp, 4), fmt(ref.cl, 3)] });
       h.append(table(['Solver', 'C<sub>D</sub> at 10', 'error', 'C<sub>D</sub> at 20', 'error', 'Δp at 20', 'C<sub>L</sub> at 20'], rows));
       h.append(note('Reference: Schäfer and Turek (1996). JAX-CFD and Exponax cannot run the channel with a cylinder.'));
+      h.append(setup('cylinder'));
     }],
   ]);
 } };
@@ -250,6 +263,7 @@ VIEWS.time = { title: 'Cost: forward time and gradient cost', render(b) {
       h.append(table(['Solver', 'Device', 'Largest size', 'Time there', 'First failure'], sortSolvers(Object.keys(p.fwd)).filter(s => p.fwd[s].length).map(s => {
         const e = last(p.fwd[s]); return { cells: [s, p.gpu[s] ? 'GPU' : 'CPU', fmt(e[0]) + ' ' + unit, secs(e[1]), p.fail[s] ? 'at ' + fmt(p.fail[s]) : '–'] };
       })));
+      h.append(setup('cost_' + p.id));
     }]);
     items.push([`${p.id} gradient ÷ forward`, h => {
       h.append(lead('Time of one gradient (vector–Jacobian product) divided by the time of one forward solve.'));
@@ -257,6 +271,7 @@ VIEWS.time = { title: 'Cost: forward time and gradient cost', render(b) {
       h.append(table(['Solver', 'Smallest', 'Largest', 'Range'], sortSolvers(Object.keys(p.ratio)).filter(s => p.ratio[s].length).map(s => {
         const v = p.ratio[s].map(q => q[1]); return { cells: [s, fmt(p.ratio[s][0][1]) + '×', fmt(last(p.ratio[s])[1]) + '×', `${fmt(Math.min(...v))}–${fmt(Math.max(...v))}×`] };
       })));
+      h.append(setup('cost_' + p.id));
     }]);
   }
   tabs(b, items);
@@ -279,6 +294,7 @@ VIEWS.loc = { title: 'Cost: lines of code per wrapper', render(b) {
     ['Mesh solvers, S', h => { const k = Object.keys(L.mesh).filter(s => L.mesh[s].S); locBars(h, k.map(s => ({ label: name(s), c: L.mesh[s].S }))); h.append(table(cols, sortSolvers(k).map(s => ({ cells: cells(s, L.mesh[s].S) })))); }],
     ['Mesh solvers, H', h => { const k = Object.keys(L.mesh).filter(s => L.mesh[s].H); locBars(h, k.map(s => ({ label: name(s), c: L.mesh[s].H }))); h.append(table(cols, sortSolvers(k).map(s => ({ cells: cells(s, L.mesh[s].H) })))); }],
   ]);
+  b.append(setup('loc'));
 } };
 const fdBest = c => c.reduce((a, p) => p[1] < a[1] ? p : a);
 VIEWS.fd = { title: 'Gradients: check against finite differences', render(b) {
@@ -286,6 +302,7 @@ VIEWS.fd = { title: 'Gradients: check against finite differences', render(b) {
   tabs(b, M.grad.fd.map(t => [t.title.split(' · ')[0] + ' · ' + t.title.split(' · ')[1], h => {
     lineChart(h, { series: solverSeries(Object.fromEntries(Object.entries(t.curves).map(([s, c]) => [s, c.map(p => [p[0], p[1]])]))), xlog: true, ylog: true, xlabel: 'Step size ε', ylabel: 'Error vs finite differences', xname: 'ε', yname: 'error' });
     h.append(table(['Solver', 'Best ε', 'Smallest error', '1 − cosine'], sortSolvers(Object.keys(t.curves)).map(s => { const p = fdBest(t.curves[s]); return { cells: [s, fmt(p[0]), fmt(p[1]), fmt(p[2])] }; })));
+    h.append(setup('fd', 'fd_' + t.title.split(' · ')[0]));
   }]));
 } };
 VIEWS.rollout = { title: 'Gradients: how long a rollout stays differentiable', render(b) {
@@ -304,6 +321,7 @@ VIEWS.rollout = { title: 'Gradients: how long a rollout stays differentiable', r
   ]);
   b.append(table(['Solver', 'Longest finite', 'Fails at', 'Reason', 'Memory there', 'Time there'], ids.map(s => { const e = last(Rl[s].ok) || []; return { cells: [s, fmt(e[0]), Rl[s].fail ? fmt(Rl[s].fail[0]) : '–', Rl[s].fail ? Rl[s].fail[1] : 'completes all', e[1] ? fmt(e[1]) + ' GB' : '–', e[2] ? secs(e[2]) : '–'] }; })));
   b.append(note('Wall times after the first rollout length include compilation.'));
+  b.append(setup('rollout'));
 } };
 function dragTable() {
   const Dg = M.opt.F2_drag;
@@ -313,6 +331,7 @@ VIEWS.inflow = { title: 'Optimization: inflow profile and drag (F2)', render(b) 
   b.append(lead('The optimizer reshapes the inflow velocity profile, starting from a parabola, to lower the drag on the cylinder. Every solver arrives at the same shape: the flow is steered around the cylinder.'));
   profileAnim(b);
   b.append(h2('Drag coefficient before and after'), dragTable());
+  b.append(setup('drag_opt'));
 } };
 function f3Tabs(host, start = 3) {
   const F = M.opt.F3;
@@ -346,28 +365,28 @@ function f2Curves(h) {
 }
 VIEWS.traj = { title: 'Optimization: convergence on each task', render(b) {
   tabs(b, [
-    ['H · Conductivity', h => { h.append(lead('Temperature misfit over 1,000 L-BFGS iterations.')); hCurves(h); h.append(h2('Conductivity field during the optimization')); hField(h); }],
-    ['F2 · Drag', h => { h.append(lead('Drag on the cylinder relative to its initial value.')); f2Curves(h); }],
-    ['F3 · Recovery', h => { h.append(lead('Error of the recovered initial condition against gradient evaluations, for four optimizer variants.')); f3Tabs(h); }],
-    ['S · Compliance', h => { h.append(lead('Compliance of the cantilever over the optimization (not shown on the poster).')); sCurves(h); h.append(h2('Material layout during the optimization')); sField(h); }],
+    ['H · Conductivity', h => { h.append(lead('Temperature misfit over 1,000 L-BFGS iterations.')); hCurves(h); h.append(h2('Conductivity field during the optimization')); hField(h); h.append(setup('conductivity')); }],
+    ['F2 · Drag', h => { h.append(lead('Drag on the cylinder relative to its initial value.')); f2Curves(h); h.append(setup('drag_opt')); }],
+    ['F3 · Recovery', h => { h.append(lead('Error of the recovered initial condition against gradient evaluations, for four optimizer variants.')); f3Tabs(h); h.append(setup('recovery')); }],
+    ['S · Compliance', h => { h.append(lead('Compliance of the cantilever over the optimization (not shown on the poster).')); sCurves(h); h.append(h2('Material layout during the optimization')); sField(h); h.append(setup('topopt')); }],
   ]);
 } };
 const solversOn = ids => `<p class="note">Solvers with a result: ${sortSolvers(ids).map(name).join(', ')}.</p>`;
 VIEWS['task:H'] = { title: 'H · Conductivity inversion', render(b) {
   b.append(lead('A 2 × 1 plate with 16 × 8 cells. The temperature is fixed at the left edge and heat enters through the right edge. The optimizer changes the conductivity of every cell until the simulated temperature matches the target at every mesh node. L-BFGS, 1,000 iterations.'));
-  hField(b); b.append(h2('Temperature misfit')); hCurves(b);
+  hField(b); b.append(h2('Temperature misfit')); hCurves(b); b.append(setup('conductivity'));
 } };
 VIEWS['task:S'] = { title: 'S · Compliance minimization', render(b) {
-  b.append(lead('A 2 × 1 × 1 beam of 16 × 2 × 8 hexahedral elements, clamped at the left face and loaded at the right. The optimizer distributes 50% material to make the beam as stiff as possible. Adam, up to 2,500 iterations.'));
-  sField(b); b.append(h2('Compliance')); sCurves(b);
+  b.append(lead('A 2 × 1 × 1 beam of 16 × 2 × 8 hexahedral elements, clamped at the left face and loaded at a lower corner of the right face. The optimizer distributes 50% material to make the beam as stiff as possible. Adam, up to 2,500 iterations.'));
+  sField(b); b.append(h2('Compliance')); sCurves(b); b.append(setup('topopt'));
 } };
 VIEWS['task:F2'] = { title: 'F2 · Inflow optimization', render(b) {
   b.append(lead('2D channel flow past a cylinder. The optimizer changes the inflow velocity profile, starting from a parabola, to lower the drag coefficient of the cylinder. Adam.'));
-  profileAnim(b); b.append(h2('Drag over the optimization')); f2Curves(b);
+  profileAnim(b); b.append(h2('Drag over the optimization')); f2Curves(b); b.append(setup('drag_opt'));
 } };
 VIEWS['task:F3'] = { title: 'F3 · Initial condition recovery', render(b) {
   b.append(lead('3D flow on a periodic grid. The optimizer recovers the initial velocity field from the state at the end of the rollout. Four optimizer variants are compared: Adam and L-BFGS, each with and without projection.'));
-  f3Tabs(b);
+  f3Tabs(b); b.append(setup('recovery'));
 } };
 
 function solverCard(id) {

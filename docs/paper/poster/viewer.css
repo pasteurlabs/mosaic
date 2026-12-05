@@ -92,3 +92,7 @@ a { color:#2a6fb0; }
 .index button { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid var(--rule); background:none;
   padding:11px 0; font-size:15px; cursor:pointer; }
 .index .grid { display:grid; grid-template-columns:1fr 1fr; gap:0 16px; }
+details.setup { margin-top:16px; border:1px solid var(--rule); border-radius:8px; padding:0 14px; }
+details.setup summary { cursor:pointer; font-weight:600; font-size:14.5px; padding:12px 0; list-style-position:inside; }
+details.setup dl { padding:2px 0 14px; grid-template-columns:minmax(96px, auto) 1fr; font-size:13.5px; gap:7px 14px; }
+details.setup + details.setup { margin-top:8px; }
