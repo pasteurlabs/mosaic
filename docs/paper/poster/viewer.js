@@ -389,6 +389,43 @@ VIEWS['task:F3'] = { title: 'F3 · Initial condition recovery', render(b) {
   f3Tabs(b); b.append(setup('recovery'));
 } };
 
+/* What it took to run a solver: the intervention records of the benchmark (interventions.js). */
+const IV = window.INTERVENTIONS || { solvers: {}, levels: {} };
+const esc = t => String(t).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const linkify = t => esc(t).replace(/https?:\/\/[^\s)]+[^\s).,;]/g, u => `<a href="${u}" target="_blank" rel="noopener">${u.replace(/^https?:\/\//, '')}</a>`);
+const badge = l => `<span class="lvl ${l}" title="${esc(IV.levels[l] || '')}">${l}</span>`;
+function interventions(id) {
+  const f = document.createDocumentFragment(), r = IV.solvers[id];
+  if (!r) return f;
+  f.append(h2('What it took to run it'));
+  f.append(lead(`Everything the wrapper does beyond calling the solver as intended${r.abstraction ? ` (abstraction level: ${r.abstraction.replace('-', ' ')})` : ''}. ` +
+    Object.entries(IV.levels).map(([l, t]) => `${badge(l)} ${t}`).join(' · ') + '.'));
+  for (const w of r.wrappers) {
+    if (r.wrappers.length > 1) f.append(el('h3', { textContent: w.domain }));
+    if (!w.interventions.length && !w.deviations.length) f.append(note('No interventions recorded.'));
+    for (const i of w.interventions) {
+      const why = i.why.map(y => `<dt>${esc(y.setup)}</dt><dd>${esc(y.symptom)}${y.consequences.length ? ` <span class="cons">${y.consequences.map(c => c.replace(/-/g, ' ')).join(', ')}</span>` : ''}</dd>`).join('');
+      f.append(el('details', { className: 'setup iv' }, `<summary>${badge(i.level)} ${esc(i.title)}<span class="nec">${esc(i.necessity)}</span></summary>` +
+        `<p>${esc(i.what)}</p>${why ? `<h4>Without it</h4><dl>${why}</dl>` : ''}${i.upstream ? `<h4>Upstream</h4><p>${linkify(i.upstream)}</p>` : ''}`));
+    }
+    for (const d of w.deviations)
+      f.append(el('details', { className: 'setup iv' }, `<summary><span class="lvl dev">deviation</span> ${esc(d.title)}</summary>` +
+        `<p>${esc(d.what)}</p><h4>Effect${d.setups.length ? ' · ' + d.setups.map(esc).join(', ') : ''}</h4><p>${esc(d.effect)}</p>`));
+  }
+  f.append(note(`Records from the benchmark's main branch (commit ${IV.commit}, ${IV.date}); they also cover setups that are not on the poster. The poster's results are from the paper's tag.`));
+  return f;
+}
+VIEWS.interventions = { title: 'Interventions per solver', render(b) {
+  b.append(lead('What it took to run each solver, beyond calling it as intended. Counts per level; tap a solver for the records. ' +
+    Object.entries(IV.levels).map(([l, t]) => `${badge(l)} ${t}`).join(' · ') + '.'));
+  const rows = ORDER.filter(id => IV.solvers[id]).map(id => {
+    const all = IV.solvers[id].wrappers.flatMap(w => w.interventions), n = l => all.filter(i => i.level === l).length || '';
+    return { id, cells: [id, (IV.solvers[id].abstraction || '').replace('-', ' '), n('L0'), n('L1'), n('L2'), n('L3'),
+      IV.solvers[id].wrappers.reduce((a, w) => a + w.deviations.length, 0) || ''] };
+  });
+  b.append(table(['Solver', 'Abstraction', 'L0', 'L1', 'L2', 'L3', 'Deviations'], rows));
+  b.append(note(`Records from the benchmark's main branch (commit ${IV.commit}, ${IV.date}). Mesh solvers: structural and thermal wrappers together.`));
+} };
 function solverCard(id) {
   const s = S[id], m = s.meta || {};
   return { title: s.label, render(b) {
@@ -421,6 +458,7 @@ function solverCard(id) {
     t.addEventListener('click', e => { const a = e.target.closest('[data-view]'); if (a) { e.preventDefault(); open(a.dataset.view); } });
     b.append(t);
     if (!out.length) b.append(note('No results in the archive for this solver.'));
+    b.append(interventions(id));
   } };
 }
 const FIG_VIEW = { r_forward: 'forward', r_time: 'time', r_loc: 'loc', r_fd: 'fd', r_rollout: 'rollout', r_inflow: 'inflow', r_trajectories: 'traj' };
@@ -435,6 +473,7 @@ VIEWS.index = { title: 'Mosaic poster', render(b) {
   const g = el('div', { className: 'grid' });
   for (const id of ORDER) g.append(el('button', { onclick: () => open('solver:' + id) }, `<span class="sw" style="background:${S[id].color}"></span>${name(id)}`));
   b.append(g);
+  b.append(el('button', { textContent: VIEWS.interventions.title, onclick: () => open('interventions') }));
 } };
 
 // ───────────────────────────────────────────────────────────── sheet
