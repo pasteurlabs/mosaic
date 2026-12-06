@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Mosaic poster</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+<div id="stage"><div id="poster"><img id="bg" src="poster.jpg" alt="Mosaic poster" draggable="false"></div></div>
+<div id="bar">
+  <button id="b-index">Index</button>
+  <button id="b-fit" aria-label="Fit poster to screen">Fit</button>
+  <button id="b-out" aria-label="Zoom out">−</button>
+  <button id="b-in" aria-label="Zoom in">+</button>
+</div>
+<div id="hint">Drag and pinch to move. Tap a figure, a task or a solver for its numbers.</div>
+<aside id="sheet" aria-hidden="true">
+  <header><h1 id="s-title"></h1><button id="s-close" aria-label="Close">×</button></header>
+  <div id="s-body"></div>
+</aside>
+<script src="data.js"></script>
+<script src="rects.js"></script>
+<script src="setup.js"></script>
+<script src="interventions.js"></script>
+<script src="viewer.js"></script>
+</body>
+</html>
