@@ -297,7 +297,7 @@ VIEWS.forward = { title: 'Forward accuracy', render(b) {
       const rows = sortSolvers(Object.keys(C)).map(s => { const a = C[s]['10'], c = C[s]['20']; return { cells: [s, a ? fmt(a.cd, 4) : '–', a ? pct(a.cd_err_pct) : '–', c ? fmt(c.cd, 4) : '–', c ? pct(c.cd_err_pct) : '–', c ? fmt(c.dp, 4) : '–', c ? fmt(c.cl, 3) : '–'] }; });
       rows.push({ ref: true, cells: ['Reference', '', '', fmt(ref.cd, 5), '', fmt(ref.dp, 4), fmt(ref.cl, 3)] });
       h.append(table(['Solver', 'C<sub>D</sub> at 10', 'error', 'C<sub>D</sub> at 20', 'error', 'Δp at 20', 'C<sub>L</sub> at 20'], rows));
-      h.append(note('Reference: Schäfer and Turek (1996). JAX-CFD and Exponax cannot run the channel with a cylinder.'));
+      h.append(note('Channel: Schäfer and Turek (1996), test 2D-1. The drag error is against the reference value C<sub>D</sub> = 5.5795 of Nabh (1998). JAX-CFD and Exponax cannot run the channel with a cylinder.'));
       h.append(setup('cylinder'));
     }],
   ]);
