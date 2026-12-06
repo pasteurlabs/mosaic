@@ -604,7 +604,7 @@ function hot(rect, view, cls = '') {
 }
 // One tap target per panel: [x, y, w, h] as fractions of the figure, and the view (and tab) it opens.
 const SUB = {
-  r_forward: [[0, 0, 1, .405, 'forward@0'], [0, .405, 1, .595, 'forward@2']],
+  r_forward: [[0, 0, 1, .528, 'forward@0'], [0, .528, 1, .472, 'forward@2']],
   r_time: [[0, 0, .54, .47, 'time@0'], [0, .47, .54, .53, 'time@1'], [.54, 0, .46, .47, 'time@2'], [.54, .47, .46, .53, 'time@3']],
   r_loc: [[0, 0, .44, 1, 'loc@0'], [.44, 0, .56, 1, 'loc@1']],
   r_fd: [[0, 0, .25, 1, 'fd@0'], [.25, 0, .385, 1, 'fd@1'], [.635, 0, .365, 1, 'fd@2']],
