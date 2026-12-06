@@ -10,6 +10,12 @@ const FD_METHOD = [
   ['Error', '|FD − ⟨g, d⟩| / max(|FD|, |⟨g, d⟩|) per direction; the figure shows the mean over directions. Cosine: between the vectors of finite-difference and gradient values over all directions.'],
 ];
 window.SETUP = {
+  kolmogorov: { title: 'forced turbulence', rows: [
+    ['Flow', 'Doubly periodic 2D Kolmogorov flow: sinusoidal body force at wavenumber 4 with amplitude 1, linear drag 0.1, ν = 0.002.'],
+    ['Grids', 'N² with N = 32, 64, 128, 256.'],
+    ['Reference', 'A 1024² run of the same flow from the same initial state.'],
+    ['Error', 'Relative ℓ₂ difference to the reference at t = 1; the median over three initial states.'],
+  ] },
   tgv: { title: 'Taylor–Green vortex', rows: [
     ['Domain', 'Doubly periodic square [0, 2π]², incompressible flow with a pressure projection each step.'],
     ['Initial state', 'u = sin x cos y, v = −cos x sin y.'],

@@ -235,7 +235,16 @@ function profileAnim(host) {
 const VIEWS = {};
 VIEWS.forward = { title: 'Forward accuracy', render(b) {
   const T = M.forward.tgv, C = M.forward.cylinder, ref = M.forward.cylinder_ref;
+  const K = M.forward.kolmogorov, pc = v => fmt(v * 100, 2) + '%';
   tabs(b, [
+    ['Forced turbulence (F2)', h => {
+      h.append(lead('Relative ℓ₂ error on forced 2D Kolmogorov flow at t = 1, against a 1024² reference run, by grid size. This is the panel on the poster.'));
+      lineChart(h, { series: solverSeries(Object.fromEntries(Object.entries(K).map(([s, v]) => [s, v.filter(p => p[1] !== null)]))), xlog: true, ylog: true, xlabel: 'Grid size N', ylabel: 'Relative ℓ₂ error', xname: 'N' });
+      const Ns = [...new Set(Object.values(K).flatMap(v => v.map(p => p[0])))].sort((a, b) => a - b);
+      h.append(table(['Solver', ...Ns.map(n => 'N = ' + n)], sortSolvers(Object.keys(K)).map(s => ({ cells: [s, ...Ns.map(n => { const p = K[s].find(q => q[0] === n); return !p ? '–' : p[1] === null ? 'non-finite' : pc(p[1]); })] }))));
+      h.append(note('Warp-NS is non-finite at t = 1 on the 256² grid, and on every grid by t = 3. OpenFOAM is not part of this test.'));
+      h.append(setup('kolmogorov'));
+    }],
     ['Exact vortex (F2)', h => {
       h.append(lead('Relative ℓ₂ error against the exact Taylor–Green vortex, by grid size.'));
       lineChart(h, { series: solverSeries(T), xlog: true, ylog: true, xlabel: 'Grid size N', ylabel: 'Relative ℓ₂ error', xname: 'N' });
@@ -438,6 +447,7 @@ function solverCard(id) {
     b.append(el('dl', {}, rows.join('')));
     const out = [], row = (k, v, view) => out.push({ cells: [view ? `<a href="#" data-view="${view}">${k}</a>` : k, v] });
     const T = M.forward.tgv[id]; if (T && T.length) row(`Vortex error at N = ${last(T)[0]}`, fmt(last(T)[1]), 'forward');
+    const K = (M.forward.kolmogorov || {})[id]; if (K) { const q = K.find(v => v[0] === 64); if (q) row('Turbulence error at N = 64', q[1] === null ? 'non-finite' : fmt(q[1] * 100, 2) + '%', 'forward'); }
     const C = M.forward.cylinder[id]; if (C && C['20']) row('Cylinder drag error at 20 cells/D', pct(C['20'].cd_err_pct), 'forward');
     for (const p of M.cost.panels) {
       const f = p.fwd[id]; if (f && f.length) row(`${p.id} forward time at ${fmt(last(f)[0])} ${p.xlabel.toLowerCase()}`, secs(last(f)[1]), 'time');
