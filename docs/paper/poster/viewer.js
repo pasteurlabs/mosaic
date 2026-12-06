@@ -43,7 +43,7 @@ const DOCS_BASE = location.hostname === 'docs.pasteurlabs.ai' ? '../../' : 'http
 const RES = { H: 'results/heat.html', S: 'results/structural.html', F3: 'results/ns-3d.html', per: 'results/ns-2d-periodic.html', cyl: 'results/ns-2d-cylinder.html', kol: 'results/ns-2d-kolmogorov.html' };
 const DOCS_FOR = {
   index: 'results/index.html',
-  forward: [RES.kol + '#exp-forward-kolmogorov', RES.per + '#exp-forward-baseline', RES.cyl + '#exp-forward-cylinder'],
+  forward: [RES.kol + '#exp-forward-kolmogorov', RES.kol + '#exp-forward-kolmogorov', RES.per + '#exp-forward-baseline', RES.cyl + '#exp-forward-cylinder'],
   time: [RES.F3 + '#suite-cost', RES.F3 + '#suite-cost', RES.S + '#suite-cost', RES.S + '#suite-cost'],
   loc: 'solvers.html#all-solvers',
   fd: [RES.per + '#exp-gradient-analytic-check', RES.per + '#exp-gradient-fd-check', RES.F3 + '#exp-gradient-fd-check', RES.H + '#exp-gradient-fd-check', RES.S + '#exp-gradient-fd-check'],
@@ -277,6 +277,14 @@ VIEWS.forward = { title: 'Forward accuracy', render(b) {
       h.append(note('Warp-NS is non-finite at t = 1 on the 256² grid, and on every grid by t = 3. OpenFOAM is not part of this test.'));
       h.append(setup('kolmogorov'));
     }],
+    ['Error over time (F2)', h => {
+      const KT = M.forward.kolmogorov_time;
+      h.append(lead('The same forced-turbulence runs at 64² cells, followed in time: relative ℓ₂ error at t = 1 to 4, against the 1024² reference run.'));
+      lineChart(h, { series: solverSeries(Object.fromEntries(Object.entries(KT).map(([s, v]) => [s, v.filter(p => p[1] !== null)]))), ylog: true, xlabel: 'Time t', ylabel: 'Relative ℓ₂ error', xname: 't' });
+      h.append(table(['Solver', 't = 1', 't = 2', 't = 3', 't = 4'], sortSolvers(Object.keys(KT)).map(s => ({ cells: [s, ...KT[s].map(p => p[1] === null ? 'non-finite' : pc(p[1]))] }))));
+      h.append(note('The error grows by a factor of 1.6 to 2 per time unit on every solver. Exponax and XLB stay lowest and swap places after t = 1. Warp-NS is non-finite from t = 2. OpenFOAM is not part of this test.'));
+      h.append(setup('kolmogorov'));
+    }],
     ['Exact vortex (F2)', h => {
       h.append(lead('Relative ℓ₂ error against the exact Taylor–Green vortex, by grid size.'));
       lineChart(h, { series: solverSeries(T), xlog: true, ylog: true, xlabel: 'Grid size N', ylabel: 'Relative ℓ₂ error', xname: 'N' });
@@ -502,8 +510,8 @@ function solverCard(id) {
     const row = (g, k, v, view, rk = '') => groups[g].push({ cells: [view ? `<a href="#" data-view="${view}">${k}</a>` : k, v, rk ? `<span class="rk">${rk}</span>` : ''] });
     const K = M.forward.kolmogorov || {};
     if (K[id]) { const at = s2 => (K[s2].find(v => v[0] === 64) || [])[1]; const q = at(id); row('Forward accuracy', 'Forced turbulence, error at N = 64', q == null ? 'non-finite' : fmt(q * 100, 2) + '%', 'forward@0', rank(q, Object.keys(K).map(at))); }
-    const T = M.forward.tgv; if (T[id] && T[id].length) row('Forward accuracy', `Exact vortex, error at N = ${last(T[id])[0]}`, fmt(last(T[id])[1]), 'forward@1', rank(last(T[id])[1], Object.values(T).filter(v => v.length && last(v)[0] === last(T[id])[0]).map(v => last(v)[1])));
-    const C = M.forward.cylinder; if (C[id] && C[id]['20']) row('Forward accuracy', 'Cylinder drag error at 20 cells per diameter', pct(C[id]['20'].cd_err_pct), 'forward@2', rank(Math.abs(C[id]['20'].cd_err_pct), Object.values(C).filter(v => v['20']).map(v => Math.abs(v['20'].cd_err_pct))));
+    const T = M.forward.tgv; if (T[id] && T[id].length) row('Forward accuracy', `Exact vortex, error at N = ${last(T[id])[0]}`, fmt(last(T[id])[1]), 'forward@2', rank(last(T[id])[1], Object.values(T).filter(v => v.length && last(v)[0] === last(T[id])[0]).map(v => last(v)[1])));
+    const C = M.forward.cylinder; if (C[id] && C[id]['20']) row('Forward accuracy', 'Cylinder drag error at 20 cells per diameter', pct(C[id]['20'].cd_err_pct), 'forward@3', rank(Math.abs(C[id]['20'].cd_err_pct), Object.values(C).filter(v => v['20']).map(v => Math.abs(v['20'].cd_err_pct))));
     M.cost.panels.forEach((p, i) => {
       const f = p.fwd[id];
       if (f && f.length) { const n = last(f)[0]; row('Cost', `${p.id} forward time at ${fmt(n)} ${p.xlabel.toLowerCase()}`, secs(last(f)[1]), 'time@' + 2 * i, rank(last(f)[1], Object.values(p.fwd).map(v => (v.find(q => q[0] === n) || [])[1]))); }
@@ -604,7 +612,7 @@ function hot(rect, view, cls = '') {
 }
 // One tap target per panel: [x, y, w, h] as fractions of the figure, and the view (and tab) it opens.
 const SUB = {
-  r_forward: [[0, 0, 1, .528, 'forward@0'], [0, .528, 1, .472, 'forward@2']],
+  r_forward: [[0, 0, 1, .321, 'forward@0'], [0, .321, 1, .207, 'forward@1'], [0, .528, 1, .472, 'forward@3']],
   r_time: [[0, 0, .54, .47, 'time@0'], [0, .47, .54, .53, 'time@1'], [.54, 0, .46, .47, 'time@2'], [.54, .47, .46, .53, 'time@3']],
   r_loc: [[0, 0, .44, 1, 'loc@0'], [.44, 0, .56, 1, 'loc@1']],
   r_fd: [[0, 0, .25, 1, 'fd@0'], [.25, 0, .385, 1, 'fd@1'], [.635, 0, .365, 1, 'fd@2']],
