@@ -10,6 +10,11 @@ const FD_METHOD = [
   ['Error', '|FD − ⟨g, d⟩| / max(|FD|, |⟨g, d⟩|) per direction; the figure shows the mean over directions. Cosine: between the vectors of finite-difference and gradient values over all directions.'],
 ];
 window.SETUP = {
+  exact: { title: 'exact gradient check', rows: [
+    ['Flow', 'Taylor–Green vortex on a 32² grid, 20 steps of Δt = 0.05, for ν = 0.001, 0.005, 0.01, 0.02, 0.05.'],
+    ['Reference', 'The gradient of the loss follows in closed form from the exact solution u(0)·e^(−2νt).'],
+    ['Error', 'Relative ℓ₂ difference between the solver’s gradient and the exact one, for the gradient with respect to the initial state and with respect to ν.'],
+  ] },
   kolmogorov: { title: 'forced turbulence', rows: [
     ['Flow', 'Doubly periodic 2D Kolmogorov flow: sinusoidal body force at wavenumber 4 with amplitude 1, linear drag 0.1, ν = 0.002.'],
     ['Grids', 'N² with N = 32, 64, 128, 256.'],

@@ -38,10 +38,42 @@ function table(cols, rows, o = {}) {
   w.addEventListener('click', e => { const t = e.target.closest('[data-solver]'); if (t && !o.noLink) open('solver:' + t.dataset.solver); });
   return w;
 }
-function tabs(host, items, start = 0) {
+// Where the complete numbers of each view (and tab) are in the benchmark docs.
+const DOCS_BASE = location.hostname === 'docs.pasteurlabs.ai' ? '../../' : 'https://docs.pasteurlabs.ai/projects/mosaic/latest/';
+const RES = { H: 'results/heat.html', S: 'results/structural.html', F3: 'results/ns-3d.html', per: 'results/ns-2d-periodic.html', cyl: 'results/ns-2d-cylinder.html', kol: 'results/ns-2d-kolmogorov.html' };
+const DOCS_FOR = {
+  index: 'results/index.html',
+  forward: [RES.kol + '#exp-forward-kolmogorov', RES.per + '#exp-forward-baseline', RES.cyl + '#exp-forward-cylinder'],
+  time: [RES.F3 + '#suite-cost', RES.F3 + '#suite-cost', RES.S + '#suite-cost', RES.S + '#suite-cost'],
+  loc: 'solvers.html#all-solvers',
+  fd: [RES.per + '#exp-gradient-analytic-check', RES.per + '#exp-gradient-fd-check', RES.F3 + '#exp-gradient-fd-check', RES.H + '#exp-gradient-fd-check', RES.S + '#exp-gradient-fd-check'],
+  rollout: RES.F3 + '#exp-gradient-horizon-sweep-limits',
+  inflow: RES.cyl + '#exp-optimization-drag-opt',
+  traj: [RES.H + '#suite-optimization', RES.cyl + '#exp-optimization-drag-opt', RES.F3 + '#suite-optimization', RES.S + '#suite-optimization'],
+  interventions: 'solvers.html#all-solvers',
+  'task:H': RES.H, 'task:S': RES.S, 'task:F2': RES.cyl, 'task:F3': RES.F3,
+};
+const SOLVER_DOC = { 'jax-cfd': 'navier-stokes-grid-jax-cfd', PhiFlow: 'navier-stokes-grid-phiflow', 'INS.jl': 'navier-stokes-grid-ins-jl', XLB: 'navier-stokes-grid-xlb', PICT: 'navier-stokes-grid-pict', 'Warp-NS': 'navier-stokes-grid-warp-ns', Exponax: 'navier-stokes-grid-exponax', OpenFOAM: 'navier-stokes-grid-openfoam',
+  'JAX-FEM': 'structural-mesh-jax-fem', 'TopOpt.jl': 'structural-mesh-topopt-jl', 'deal.II': 'structural-mesh-dealii-structural', FEniCS: 'structural-mesh-fenics-structural', Firedrake: 'structural-mesh-firedrake-structural', 'torch-fem': 'structural-mesh-torch-fem-structural' };
+let CUR = null, CURTAB = 0;
+function docsLink() {
+  if (typeof sBody === 'undefined' || !CUR) return;
+  let f = sBody.querySelector(':scope > .docs');
+  const d = CUR.startsWith('solver:') ? 'solvers.html#' + (SOLVER_DOC[CUR.slice(7)] || 'all-solvers') : DOCS_FOR[CUR];
+  const path = Array.isArray(d) ? d[Math.min(CURTAB, d.length - 1)] : d;
+  const html = CUR === 'sil' ? `The study is described in the <a href="${DOCS_BASE}paper/index.html" target="_blank" rel="noopener">paper</a> (appendix, solver-in-the-loop study).`
+    : path ? `Complete numbers: <a href="${DOCS_BASE}${path}" target="_blank" rel="noopener">${CUR.startsWith('solver:') ? 'this solver' : CUR === 'loc' || CUR === 'interventions' ? 'solver pages' : 'results'} in the Mosaic docs</a>.` : '';
+  if (!html) { if (f) f.remove(); return; }
+  if (!f) { f = el('p', { className: 'note docs' }); }
+  f.innerHTML = html;
+  sBody.append(f);
+}
+let TAB0 = 0;  // tab a tap target asks for ("view@2"); used by the first tabs() of the opened view
+function tabs(host, items, start = Math.min(TAB0, items.length - 1)) {
+  TAB0 = 0;
   const bar = el('div', { className: 'tabs' }), body = el('div');
   host.append(bar, body);
-  const show = i => { [...bar.children].forEach((b, k) => b.classList.toggle('on', k === i)); body.innerHTML = ''; items[i][1](body); };
+  const show = i => { [...bar.children].forEach((b, k) => b.classList.toggle('on', k === i)); body.innerHTML = ''; items[i][1](body); if (host === sBody) { CURTAB = i; docsLink(); } };
   items.forEach(([label], i) => bar.append(el('button', { textContent: label, onclick: () => show(i) })));
   show(start);
 }
@@ -306,13 +338,25 @@ VIEWS.loc = { title: 'Cost: lines of code per wrapper', render(b) {
   b.append(setup('loc'));
 } };
 const fdBest = c => c.reduce((a, p) => p[1] < a[1] ? p : a);
-VIEWS.fd = { title: 'Gradients: check against finite differences', render(b) {
-  b.append(lead('Relative difference between each solver’s gradient and a central finite difference, by step size ε. The minimum of each curve is the agreement reached.'));
-  tabs(b, M.grad.fd.map(t => [t.title.split(' · ')[0] + ' · ' + t.title.split(' · ')[1], h => {
+VIEWS.fd = { title: 'Gradients: checks against exact gradients and finite differences', render(b) {
+  const X = M.grad.exact, order = ['F2', 'F3', 'H', 'S'];
+  const fdTabs = [...M.grad.fd].sort((p, q) => order.indexOf(p.title.split(' · ')[0]) - order.indexOf(q.title.split(' · ')[0])).map(t => [t.title.split(' · ')[0] + ' · ' + t.title.split(' · ')[1], h => {
+    h.append(lead('Relative difference between each solver’s gradient and a central finite difference, by step size ε. The minimum of each curve is the agreement reached.' + (/^[HS] /.test(t.title) ? ' Not shown on the poster.' : '')));
     lineChart(h, { series: solverSeries(Object.fromEntries(Object.entries(t.curves).map(([s, c]) => [s, c.map(p => [p[0], p[1]])]))), xlog: true, ylog: true, xlabel: 'Step size ε', ylabel: 'Error vs finite differences', xname: 'ε', yname: 'error' });
     h.append(table(['Solver', 'Best ε', 'Smallest error', '1 − cosine'], sortSolvers(Object.keys(t.curves)).map(s => { const p = fdBest(t.curves[s]); return { cells: [s, fmt(p[0]), fmt(p[1]), fmt(p[2])] }; })));
     h.append(setup('fd', 'fd_' + t.title.split(' · ')[0]));
-  }]));
+  }]);
+  tabs(b, [
+    ['F2 · Exact gradient', h => {
+      h.append(lead('Relative error of each solver’s gradient against the exact gradient of the Taylor–Green vortex on a 32² grid, by viscosity ν.'));
+      lineChart(h, { series: solverSeries(Object.fromEntries(Object.entries(X).map(([s, v]) => [s, v.ic]))), xlog: true, ylog: true, xlabel: 'Viscosity ν', ylabel: 'Error vs exact gradient', xname: 'ν', yname: 'error' });
+      const at = (v, n) => { const p = (v || []).find(q => q[0] === n); return p ? fmt(p[1], 2) : '–'; };
+      h.append(table(['Solver', 'Initial state, ν = 0.01', 'dJ/dν, ν = 0.01'], sortSolvers(Object.keys(X)).map(s => ({ cells: [s, at(X[s].ic, 0.01), at(X[s].nu, 0.01)] }))));
+      h.append(note('The chart shows the gradient with respect to the initial state; the table adds the gradient with respect to viscosity. JAX-CFD, INS.jl and PhiFlow share one discretization and agree to four digits: their error is in amplitude only, the discretization error of the forward scheme at this grid, not a wrong gradient.'));
+      h.append(setup('exact'));
+    }],
+    ...fdTabs,
+  ]);
 } };
 VIEWS.rollout = { title: 'Gradients: how long a rollout stays differentiable', render(b) {
   const Rl = M.grad.rollout, ids = sortSolvers(Object.keys(Rl)), Hs = M.grad.horizons, hmax = last(Hs);
@@ -439,44 +483,88 @@ function solverCard(id) {
   const s = S[id], m = s.meta || {};
   return { title: s.label, render(b) {
     const rows = [], add = (k, v) => v != null && v !== '' && rows.push(`<dt>${k}</dt><dd>${v}</dd>`);
-    b.append(el('div', { className: 'card-head' }, `<img src="${s.logo}" alt="">${sample(id, 60).replace('<svg', '<svg style="width:60px;height:10px"')}`));
+    const DISC = { FD: 'Finite differences', FV: 'Finite volumes', FE: 'Finite elements', LBM: 'Lattice Boltzmann', Spectral: 'Spectral' };
+    const BACK = { jax: 'JAX', pytorch: 'PyTorch', julia: 'Julia', warp: 'NVIDIA Warp', cpp: 'C++', fenics: 'FEniCS', firedrake: 'Firedrake' };
+    const GRAD = { autodiff: 'Automatic differentiation', adjoint: 'Adjoint', hybrid: 'Hybrid' };
+    b.append(el('div', { className: 'card-head' }, `<img src="${s.logo}" alt=""><div><div class="tagline">${[DISC[m.discretization] || m.discretization, BACK[m.backend] || m.backend, m.uses_gpu ? 'GPU' : 'CPU'].filter(Boolean).join(' · ')}</div><div class="swatch">${sample(id, 60).replace('<svg', '<svg style="width:60px;height:10px;vertical-align:middle;margin-right:6px"')}line on the poster</div></div>`));
     add('Tasks', (m.problems || []).map(p => ({ 'ns-grid': 'F2', 'ns-3d-grid': 'F3', 'structural-mesh': 'S', 'thermal-mesh': 'H' }[p])).join(', '));
-    add('Backend', m.backend); add('Discretization', m.discretization); add('Numerics', m.numerics);
-    add('Gradient', m.ad_strategy); add('Device', m.uses_gpu == null ? '' : m.uses_gpu ? 'GPU' : 'CPU'); add('Precision', m.internal_dtype);
+    add('Backend', BACK[m.backend] || m.backend); add('Discretization', DISC[m.discretization] || m.discretization); add('Numerics', m.numerics);
+    add('Gradient', m.ad_strategy ? GRAD[m.ad_strategy] || m.ad_strategy : 'None (forward only)'); add('Device', m.uses_gpu == null ? '' : m.uses_gpu ? 'GPU' : 'CPU'); add('Precision', m.internal_dtype);
     add('Project', m.doc_url ? `<a href="${m.doc_url}" target="_blank" rel="noopener">${m.doc_url.replace(/^https?:\/\//, '')}</a>` : '');
     b.append(el('dl', {}, rows.join('')));
-    const out = [], row = (k, v, view) => out.push({ cells: [view ? `<a href="#" data-view="${view}">${k}</a>` : k, v] });
-    const T = M.forward.tgv[id]; if (T && T.length) row(`Vortex error at N = ${last(T)[0]}`, fmt(last(T)[1]), 'forward');
-    const K = (M.forward.kolmogorov || {})[id]; if (K) { const q = K.find(v => v[0] === 64); if (q) row('Turbulence error at N = 64', q[1] === null ? 'non-finite' : fmt(q[1] * 100, 2) + '%', 'forward'); }
-    const C = M.forward.cylinder[id]; if (C && C['20']) row('Cylinder drag error at 20 cells/D', pct(C['20'].cd_err_pct), 'forward');
-    for (const p of M.cost.panels) {
-      const f = p.fwd[id]; if (f && f.length) row(`${p.id} forward time at ${fmt(last(f)[0])} ${p.xlabel.toLowerCase()}`, secs(last(f)[1]), 'time');
-      const q = p.ratio[id]; if (q && q.length) row(`${p.id} gradient ÷ forward`, `${fmt(Math.min(...q.map(v => v[1])))}–${fmt(Math.max(...q.map(v => v[1])))}×`, 'time');
-      if (p.fail[id]) row(`${p.id} first failure`, 'at ' + fmt(p.fail[id]) + ' ' + p.xlabel.toLowerCase(), 'time');
-    }
-    const L = M.cost.loc; if (L.flow[id]) row('Wrapper lines of code', fmt(L.flow[id].total), 'loc');
-    if (L.mesh[id]) for (const k of ['S', 'H']) if (L.mesh[id][k]) row(`Wrapper lines of code, ${k}`, fmt(L.mesh[id][k].total), 'loc');
-    for (const t of M.grad.fd) if (t.curves[id]) row(`Gradient vs finite differences, ${t.title.split(' · ')[0]}`, fmt(fdBest(t.curves[id])[1]), 'fd');
-    const Rl = M.grad.rollout[id]; if (Rl) row('Longest differentiable rollout', (Rl.ok.length ? fmt(last(Rl.ok)[0]) : '0') + ' steps' + (Rl.fail ? ', then ' + Rl.fail[1] : ' (all)'), 'rollout');
+    // Results by poster column. Where solvers can be ranked on a number, the rank among those with a value is shown.
+    const groups = { 'Forward accuracy': [], 'Cost': [], 'Gradients': [], 'Optimization': [] };
+    const rank = (v, all, lower = true) => {
+      const xs = all.filter(x => x != null && isFinite(x));
+      if (v == null || !isFinite(v) || xs.length < 2) return '';
+      return `${1 + xs.filter(x => lower ? x < v : x > v).length} of ${xs.length}`;
+    };
+    const row = (g, k, v, view, rk = '') => groups[g].push({ cells: [view ? `<a href="#" data-view="${view}">${k}</a>` : k, v, rk ? `<span class="rk">${rk}</span>` : ''] });
+    const K = M.forward.kolmogorov || {};
+    if (K[id]) { const at = s2 => (K[s2].find(v => v[0] === 64) || [])[1]; const q = at(id); row('Forward accuracy', 'Forced turbulence, error at N = 64', q == null ? 'non-finite' : fmt(q * 100, 2) + '%', 'forward@0', rank(q, Object.keys(K).map(at))); }
+    const T = M.forward.tgv; if (T[id] && T[id].length) row('Forward accuracy', `Exact vortex, error at N = ${last(T[id])[0]}`, fmt(last(T[id])[1]), 'forward@1', rank(last(T[id])[1], Object.values(T).filter(v => v.length && last(v)[0] === last(T[id])[0]).map(v => last(v)[1])));
+    const C = M.forward.cylinder; if (C[id] && C[id]['20']) row('Forward accuracy', 'Cylinder drag error at 20 cells per diameter', pct(C[id]['20'].cd_err_pct), 'forward@2', rank(Math.abs(C[id]['20'].cd_err_pct), Object.values(C).filter(v => v['20']).map(v => Math.abs(v['20'].cd_err_pct))));
+    M.cost.panels.forEach((p, i) => {
+      const f = p.fwd[id];
+      if (f && f.length) { const n = last(f)[0]; row('Cost', `${p.id} forward time at ${fmt(n)} ${p.xlabel.toLowerCase()}`, secs(last(f)[1]), 'time@' + 2 * i, rank(last(f)[1], Object.values(p.fwd).map(v => (v.find(q => q[0] === n) || [])[1]))); }
+      const q = p.ratio[id]; if (q && q.length) row('Cost', `${p.id} gradient ÷ forward`, `${fmt(Math.min(...q.map(v => v[1])))}–${fmt(Math.max(...q.map(v => v[1])))}×`, 'time@' + (2 * i + 1));
+      if (p.fail[id]) row('Cost', `${p.id} first failure`, 'at ' + fmt(p.fail[id]) + ' ' + p.xlabel.toLowerCase(), 'time@' + 2 * i);
+    });
+    const L = M.cost.loc; if (L.flow[id]) row('Cost', 'Wrapper lines of code', fmt(L.flow[id].total), 'loc@0');
+    if (L.mesh[id]) for (const k of ['S', 'H']) if (L.mesh[id][k]) row('Cost', `Wrapper lines of code, ${k}`, fmt(L.mesh[id][k].total), 'loc@1');
+    const X = M.grad.exact || {}; if (X[id]) { const at = s2 => ((X[s2].ic || []).find(v => v[0] === 0.01) || [])[1]; row('Gradients', 'F2 error against the exact gradient, ν = 0.01', fmt(at(id), 2), 'fd@0', rank(at(id), Object.keys(X).map(at))); }
+    const fdTab = { F2: 1, F3: 2, H: 3, S: 4 };
+    for (const t of M.grad.fd) if (t.curves[id]) { const k = t.title.split(' · ')[0]; row('Gradients', `${k} smallest error against finite differences`, fmt(fdBest(t.curves[id])[1]), 'fd@' + fdTab[k]); }
+    const Rl = M.grad.rollout; if (Rl[id]) { const lo = v => v.ok.length ? last(v.ok)[0] : 0; row('Gradients', 'F3 longest differentiable rollout', fmt(lo(Rl[id])) + ' steps' + (Rl[id].fail ? ', then ' + Rl[id].fail[1] : ' (all)'), 'rollout', rank(lo(Rl[id]), Object.values(Rl).map(lo), false)); }
     const O = M.opt;
-    if (O.H[id]) row('H final temperature misfit', fmt(last(O.H[id])), 'task:H');
-    if (O.S[id]) row('S final compliance', fmt(last(O.S[id]), 4), 'task:S');
-    if (O.F2_drag[id]) row('F2 drag reduction', fmt(O.F2_drag[id][2], 3) + '%', 'inflow');
-    for (const k of Object.keys(O.F3)) if (O.F3[k][id]) row(`F3 final error, ${k}`, fmt(last(O.F3[k][id])[1]) + '%', 'task:F3');
-    b.append(h2('Results'));
-    const t = table(['Measurement', 'Value'], out, { noLink: true });
-    t.addEventListener('click', e => { const a = e.target.closest('[data-view]'); if (a) { e.preventDefault(); open(a.dataset.view); } });
-    b.append(t);
-    if (!out.length) b.append(note('No results in the archive for this solver.'));
+    if (O.H[id]) row('Optimization', 'H final temperature misfit', fmt(last(O.H[id])), 'task:H', rank(last(O.H[id]), Object.values(O.H).map(last)));
+    if (O.S[id]) row('Optimization', 'S final compliance', fmt(last(O.S[id]), 4), 'task:S', rank(last(O.S[id]), Object.values(O.S).map(last)));
+    if (O.F2_drag[id]) row('Optimization', 'F2 drag reduction', fmt(O.F2_drag[id][2], 3) + '%', 'inflow', rank(O.F2_drag[id][2], Object.values(O.F2_drag).map(v => v[2]), false));
+    for (const k of Object.keys(O.F3)) if (O.F3[k][id]) row('Optimization', `F3 final error, ${k}`, fmt(last(O.F3[k][id])[1]) + '%', 'traj@2', rank(last(O.F3[k][id])[1], Object.values(O.F3[k]).map(v => last(v)[1])));
+    const Z = (M.sil || {}).rows || {}; if (Z[id]) { const mean = a2 => a2.reduce((x, y) => x + y, 0) / a2.length; row('Optimization', 'Corrector test error: supervised / stopped / through solver', [Z[id].sup, Z[id].stop, Z[id].sil].map(a2 => fmt(mean(a2) * 100, 2) + '%').join(' / '), 'sil'); }
+    let any = false;
+    for (const [g, rows2] of Object.entries(groups)) {
+      if (!rows2.length) continue;
+      any = true;
+      b.append(h2(g));
+      const t = table(['Measurement', 'Value', 'Rank'], rows2, { noLink: true });
+      t.addEventListener('click', e => { const a2 = e.target.closest('[data-view]'); if (a2) { e.preventDefault(); open(a2.dataset.view); } });
+      b.append(t);
+    }
+    if (any) b.append(note('Rank: 1 is best among the solvers with a value for that measurement. Tap a measurement for all solvers.'));
+    else b.append(note('No results in the archive for this solver.'));
     b.append(interventions(id));
+    const fam = ORDER.filter(o => o !== id && (S[o].meta || {}).problems && (m.problems || []).some(p => S[o].meta.problems.includes(p)));
+    if (fam.length) { b.append(h2('Other solvers on the same tasks')); const c = el('div', { className: 'key' }, fam.map(o => `<span data-solver="${o}" style="cursor:pointer">${sample(o).replace('<svg', '<svg style="width:22px;height:10px;vertical-align:middle;margin-right:5px"')}${name(o)}</span>`).join('')); c.addEventListener('click', e => { const t2 = e.target.closest('[data-solver]'); if (t2) open('solver:' + t2.dataset.solver); }); b.append(c); }
   } };
 }
+VIEWS.sil = { title: 'Training through the solver', render(b) {
+  const L = M.sil.rows, ids = sortSolvers(Object.keys(L)), mean = a => a.reduce((x, y) => x + y, 0) / a.length;
+  const pc = v => fmt(v * 100, 2) + '%', seeds = a => a.map(v => fmt(v * 100, 3)).join(' · ');
+  b.append(lead('A small CNN corrects each solver’s 64² run of forced 2D Kolmogorov flow towards the solver’s own 256² run. Three ways to train it: on fixed one-step pairs (supervised), on a 16-interval rollout with the gradient stopped at every solver call, and on the same rollout differentiated through the solver.'));
+  tabs(b, [
+    ['Test error', h => {
+      h.append(lead('Relative test error over 40 intervals, mean of three network seeds. Lower is better.'));
+      h.append(table(['Solver', 'Uncorrected', 'Supervised', 'Gradient stopped', 'Through solver'], ids.map(s => ({ cells: [s, pc(L[s].unc), pc(mean(L[s].sup)), pc(mean(L[s].stop)), pc(mean(L[s].sil))] }))));
+      h.append(note('Supervised training gives the lowest error on every solver except Exponax. Training through the solver is on average never better than the stopped-gradient rollout. JAX-CFD and INS.jl give the same numbers.'));
+    }],
+    ['Per seed', h => {
+      h.append(lead('Test error in percent for each of the three seeds.'));
+      h.append(table(['Solver', 'Supervised', 'Gradient stopped', 'Through solver'], ids.map(s => ({ cells: [s, seeds(L[s].sup), seeds(L[s].stop), seeds(L[s].sil)] }))));
+    }],
+    ['Cost', h => {
+      h.append(lead('Wall time of one training update at a 16-interval rollout. A supervised update takes about 0.02 s, because the solver outputs are computed once in advance.'));
+      h.append(table(['Solver', 'Gradient stopped', 'Through solver'], ids.map(s => ({ cells: [s, secs(L[s].s_stop), secs(L[s].s_sil)] }))));
+    }],
+  ]);
+  b.append(note('Corrector: about 2,600 parameters, 256 Adam updates, no curriculum and no tuning per variant, so this is not a fair test of training through the solver. Not run: PICT (updates take 12 times as long as JAX-CFD’s), Warp-NS (diverges on this flow), PhiFlow (its 256² run turns non-finite), OpenFOAM (no gradients). The study is not one of the benchmark suites.'));
+} };
 const FIG_VIEW = { r_forward: 'forward', r_time: 'time', r_loc: 'loc', r_fd: 'fd', r_rollout: 'rollout', r_inflow: 'inflow', r_trajectories: 'traj' };
 VIEWS.index = { title: 'Mosaic poster', render(b) {
   b.className = 'index';
   b.append(lead('A Benchmark Suite for Differentiable Physics Solvers. NeurIPS 2026, Evaluations and Datasets track. Every number on the poster, by figure, task and solver. <a href="../index.html">Paper page</a>.'));
   b.append(h2('Figures'));
-  for (const k of Object.values(FIG_VIEW)) b.append(el('button', { textContent: VIEWS[k].title, onclick: () => open(k) }));
+  for (const k of [...Object.values(FIG_VIEW), 'sil']) b.append(el('button', { textContent: VIEWS[k].title, onclick: () => open(k) }));
   b.append(h2('Tasks'));
   for (const k of ['H', 'S', 'F2', 'F3']) b.append(el('button', { textContent: VIEWS['task:' + k].title, onclick: () => open('task:' + k) }));
   b.append(h2('Solvers'));
@@ -489,11 +577,14 @@ VIEWS.index = { title: 'Mosaic poster', render(b) {
 // ───────────────────────────────────────────────────────────── sheet
 const sheet = $('#sheet'), sBody = $('#s-body'), sTitle = $('#s-title');
 function open(key) {
-  const v = key.startsWith('solver:') ? solverCard(key.slice(7)) : VIEWS[key];
+  const [base, tab] = key.startsWith('solver:') ? [key] : key.split('@');
+  const v = base.startsWith('solver:') ? solverCard(base.slice(7)) : VIEWS[base];
   if (!v) return;
+  TAB0 = +tab || 0; CUR = base; CURTAB = TAB0;
   sTitle.textContent = v.title;
   sBody.className = ''; sBody.innerHTML = ''; sBody.scrollTop = 0;
   v.render(sBody);
+  docsLink();
   sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false');
   document.querySelectorAll('.hot').forEach(h => h.classList.toggle('on', h.dataset.view === key));
   $('#hint').classList.add('off');
@@ -511,7 +602,22 @@ function hot(rect, view, cls = '') {
   d.dataset.view = view;
   poster.append(d);
 }
-for (const [fig, view] of Object.entries(FIG_VIEW)) if (R.figs[fig]) hot(R.figs[fig], view);
+// One tap target per panel: [x, y, w, h] as fractions of the figure, and the view (and tab) it opens.
+const SUB = {
+  r_forward: [[0, 0, 1, .405, 'forward@0'], [0, .405, 1, .595, 'forward@2']],
+  r_time: [[0, 0, .54, .47, 'time@0'], [0, .47, .54, .53, 'time@1'], [.54, 0, .46, .47, 'time@2'], [.54, .47, .46, .53, 'time@3']],
+  r_loc: [[0, 0, .44, 1, 'loc@0'], [.44, 0, .56, 1, 'loc@1']],
+  r_fd: [[0, 0, .25, 1, 'fd@0'], [.25, 0, .385, 1, 'fd@1'], [.635, 0, .365, 1, 'fd@2']],
+  r_rollout: [[0, 0, 1, .345, 'rollout'], [0, .345, .345, .655, 'rollout@0'], [.345, .345, .32, .655, 'rollout@1'], [.665, .345, .335, .655, 'rollout@2']],
+  r_trajectories: [[0, 0, .5, .485, 'traj@0'], [.5, 0, .5, .485, 'traj@1'], [0, .485, 1, .515, 'traj@2']],
+};
+for (const [fig, view] of Object.entries(FIG_VIEW)) {
+  const r = R.figs[fig];
+  if (!r) continue;
+  if (SUB[fig]) for (const [fx, fy, fw, fh, key] of SUB[fig]) hot([r[0] + fx * r[2], r[1] + fy * r[3], fw * r[2], fh * r[3]], key);
+  else hot(r, view);
+}
+if (R.sil) hot(R.sil, 'sil');
 ['H', 'S', 'F2', 'F3'].forEach((k, i) => hot(R.tasks[i], 'task:' + k));
 { // solvers in the legend strip (geometry of plots/r_legend.py)
   const [fx, fy, fw, fh] = R.footer, k = fw / 1340, ew = (1340 - 14 - 2 * 46 - 2) / 14;

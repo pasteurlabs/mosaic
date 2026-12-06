@@ -107,3 +107,9 @@ details.iv h4 { font-size:12.5px; font-weight:600; color:var(--ink-2); margin:0 
 details.iv dl { grid-template-columns:1fr; gap:2px; padding:0 0 10px; }
 details.iv dt { font-weight:500; color:var(--ink); margin-top:4px; }
 .cons { color:var(--red); font-size:12.5px; white-space:nowrap; }
+
+.note.docs { margin-top:14px; padding-top:10px; border-top:1px solid var(--rule); }
+.note.docs a { font-weight:600; }
+.rk { color:var(--ink-2); font-size:12px; white-space:nowrap; }
+.card-head .tagline { font-weight:600; font-size:15px; }
+.card-head .swatch { color:var(--ink-2); font-size:12.5px; margin-top:4px; }
