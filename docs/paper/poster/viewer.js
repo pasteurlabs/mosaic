@@ -562,7 +562,7 @@ VIEWS.sil = { title: 'Training through the solver', render(b) {
 const FIG_VIEW = { r_forward: 'forward', r_time: 'time', r_loc: 'loc', r_fd: 'fd', r_rollout: 'rollout', r_inflow: 'inflow', r_trajectories: 'traj' };
 VIEWS.index = { title: 'Mosaic poster', render(b) {
   b.className = 'index';
-  b.append(lead('A Benchmark Suite for Differentiable Physics Solvers. NeurIPS 2026, Evaluations and Datasets track. Every number on the poster, by figure, task and solver. <a href="../index.html">Paper page</a>.'));
+  b.append(lead('A Benchmark Suite for Differentiable Physics Solvers. NeurIPS 2026, Evaluations and Datasets track. Every number on the poster, by figure, task and solver. <a href="../index.html">Paper page</a>. Contact: <a href="https://www.linkedin.com/in/andrin-rehmann-824490127/" target="_blank" rel="noopener">Andrin Rehmann on LinkedIn</a>.'));
   b.append(h2('Figures'));
   for (const k of [...Object.values(FIG_VIEW), 'sil']) b.append(el('button', { textContent: VIEWS[k].title, onclick: () => open(k) }));
   b.append(h2('Tasks'));
