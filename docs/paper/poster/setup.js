@@ -57,7 +57,7 @@ window.SETUP = {
     ['Recorded', 'Gradient norm, wall time of the whole call, and peak GPU and host memory.'],
     ['Hardware', HW],
   ] },
-  drag_opt: { title: 'inflow optimization (F2)', rows: [
+  drag_opt: { title: 'drag minimization (F2)', rows: [
     ['Flow', 'The cylinder benchmark at 10 cells per diameter (220 × 41 cells), Re = 20, simulated to t = 4.'],
     ['Design variable', 'The inflow speed at the 41 cell heights of the inlet. Starts from the benchmark’s parabola.'],
     ['Constraints', 'Fixed flow rate (mean speed 0.2) and 0 ≤ u ≤ 0.3 at every height, enforced by a projection inside the loss and after every update.'],

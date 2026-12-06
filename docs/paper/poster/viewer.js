@@ -380,7 +380,7 @@ VIEWS['task:S'] = { title: 'S · Compliance minimization', render(b) {
   b.append(lead('A 2 × 1 × 1 beam of 16 × 2 × 8 hexahedral elements, clamped at the left face and loaded at a lower corner of the right face. The optimizer distributes 50% material to make the beam as stiff as possible. Adam, up to 2,500 iterations.'));
   sField(b); b.append(h2('Compliance')); sCurves(b); b.append(setup('topopt'));
 } };
-VIEWS['task:F2'] = { title: 'F2 · Inflow optimization', render(b) {
+VIEWS['task:F2'] = { title: 'F2 · Drag minimization', render(b) {
   b.append(lead('2D channel flow past a cylinder. The optimizer changes the inflow velocity profile, starting from a parabola, to lower the drag coefficient of the cylinder. Adam.'));
   profileAnim(b); b.append(h2('Drag over the optimization')); f2Curves(b); b.append(setup('drag_opt'));
 } };
