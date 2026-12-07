@@ -1,0 +1,12 @@
+name: dolfinx-structural-env
+channels:
+  - conda-forge
+dependencies:
+  - python==3.12
+  - fenics-dolfinx==0.11.0
+  - dolfinx-adjoint==0.4.1
+  - pyadjoint==2026.10.0
+  - petsc==3.25.6=*real*
+  - mumps-mpi==5.8.2
+  - numpy==2.5.5
+  - pip
