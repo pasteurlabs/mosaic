@@ -37,10 +37,11 @@ def main() -> None:
     changed: list[dict[str, str]] = []
     for cfg_path in sorted(TESSERACTS_DIR.rglob("tesseract_config.yaml")):
         solver_rel = str(cfg_path.parent.relative_to(TESSERACTS_DIR))
-        with open(cfg_path) as f:
-            mosaic_meta = ((yaml.safe_load(f) or {}).get("metadata") or {}).get(
-                "mosaic"
-            ) or {}
+        meta_path = cfg_path.parent / "mosaic.yaml"
+        mosaic_meta = {}
+        if meta_path.exists():
+            with open(meta_path) as f:
+                mosaic_meta = yaml.safe_load(f) or {}
         prefix = f"mosaic/tesseracts/{solver_rel}/"
         if not any(f.startswith(prefix) for f in diff_files):
             continue

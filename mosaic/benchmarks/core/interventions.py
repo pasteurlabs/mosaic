@@ -3,7 +3,7 @@
 
 """Intervention records: what it took to run each solver, and why.
 
-Each tesseract records, under ``metadata.mosaic`` in its
+Each tesseract records, in the ``mosaic.yaml`` next to its
 ``tesseract_config.yaml``:
 
 * ``abstraction``: the solver's abstraction level, which sets the baseline of
@@ -16,24 +16,22 @@ Each tesseract records, under ``metadata.mosaic`` in its
 
 Example::
 
-    metadata:
-      mosaic:
-        abstraction: framework
-        interventions:
-          - id: dense-pressure-solver
-            title: Replaces the FFT pressure solve
-            level: L3
-            necessity: required
-            what: Replaces the FFT pressure solve with a cosine transform.
-            why:
-              ns-2d-periodic:
-                consequences: [no-gradient]
-                symptom: Enzyme has no rules for the FFTW calls.
-                notes: Measured on Enzyme 0.13 only.
-                evidence: https://github.com/...
-            upstream: https://github.com/...
-            provenance: mosaic-team
-        deviations: []
+    abstraction: framework
+    interventions:
+      - id: dense-pressure-solver
+        title: Replaces the FFT pressure solve
+        level: L3
+        necessity: required
+        what: Replaces the FFT pressure solve with a cosine transform.
+        why:
+          ns-2d-periodic:
+            consequences: [no-gradient]
+            symptom: Enzyme has no rules for the FFTW calls.
+            notes: Measured on Enzyme 0.13 only.
+            evidence: https://github.com/...
+        upstream: https://github.com/...
+        provenance: mosaic-team
+    deviations: []
 
 ``title``, ``what`` and ``symptom`` are written for readers of the results:
 the title names the intervention in a few words, ``what`` says what was done
@@ -414,10 +412,10 @@ def _parse_deviation(
 def parse_record(
     meta: dict, setups: tuple[str, ...] | None = None, where: str = "record"
 ) -> tuple[InterventionRecord | None, list[str]]:
-    """Parse the intervention record from a ``metadata.mosaic`` block.
+    """Parse the intervention record from a tesseract's ``mosaic.yaml``.
 
     Args:
-        meta: The ``metadata.mosaic`` mapping.
+        meta: The parsed ``mosaic.yaml``.
         setups: Setup keys the reasons and deviations may name; ``None``
             skips that check.
         where: Prefix for the returned messages.
@@ -541,18 +539,20 @@ def check_markers(
 
 
 def load_meta(tesseract_dir: Path) -> dict:
-    """Return the ``metadata.mosaic`` block of a tesseract, or ``{}``."""
+    """Return the ``mosaic.yaml`` of a tesseract, or ``{}``."""
     import yaml
 
-    doc = yaml.safe_load((tesseract_dir / "tesseract_config.yaml").read_text("utf-8"))
-    meta = ((doc or {}).get("metadata") or {}).get("mosaic")
+    path = tesseract_dir / "mosaic.yaml"
+    if not path.exists():
+        return {}
+    meta = yaml.safe_load(path.read_text("utf-8"))
     return meta if isinstance(meta, dict) else {}
 
 
 def load_records(tesseracts_dir: Path, domain: str) -> dict[str, InterventionRecord]:
     """Valid records of one domain's tesseracts, keyed by display name."""
     records: dict[str, InterventionRecord] = {}
-    for cfg in sorted((tesseracts_dir / domain).glob("*/tesseract_config.yaml")):
+    for cfg in sorted((tesseracts_dir / domain).glob("*/mosaic.yaml")):
         meta = load_meta(cfg.parent)
         record, problems = parse_record(meta, DOMAIN_SETUPS.get(domain))
         if record is not None and not problems:

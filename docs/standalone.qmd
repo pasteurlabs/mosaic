@@ -102,7 +102,7 @@ cp -r mosaic/tesseracts/navier-stokes-grid/exponax ~/my-solver
 tesseract build ~/my-solver
 ```
 
-The directory holds the solver's code in `tesseract_api.py`, its build settings and dependencies in `tesseract_config.yaml` and `tesseract_requirements.txt`, and its own copy of the canonical schemas in `mosaic_shared/`. `package_data` in `tesseract_config.yaml` adds that copy to the image, and `Tesseract.from_tesseract_api` finds it next to `tesseract_api.py`, so the copy needs nothing else from the repository. Change the image `name` in `tesseract_config.yaml` so the build doesn't replace the original image. The `metadata.mosaic` block describes the solver to the benchmark and can be deleted.
+The directory holds the solver's code in `tesseract_api.py`, its build settings and dependencies in `tesseract_config.yaml` and `tesseract_requirements.txt`, and its own copy of the canonical schemas in `mosaic_shared/`. `mosaic.yaml` describes the solver to the benchmark and isn't needed outside it. `package_data` in `tesseract_config.yaml` adds that copy to the image, and `Tesseract.from_tesseract_api` finds it next to `tesseract_api.py`, so the copy needs nothing else from the repository. Change the image `name` in `tesseract_config.yaml` so the build doesn't replace the original image.
 
 To accept more inputs, add fields to the `InputSchema` in `tesseract_api.py`, which subclasses the canonical schema from the copy in `mosaic_shared/`.
 

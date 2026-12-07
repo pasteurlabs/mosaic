@@ -3,7 +3,7 @@
 # Copyright 2026 Pasteur Labs. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Validate all tesseract_config.yaml files under mosaic/tesseracts/.
+"""Validate the tesseract_config.yaml and mosaic.yaml of every solver.
 
 Checks required fields, value constraints, and basic structure.
 Exits non-zero if any errors are found.
@@ -43,30 +43,33 @@ for p in configs:
             continue
         if "name" not in doc:
             errors.append(f"{p}: missing 'name' field")
-        metadata = doc.get("metadata")
-        if not isinstance(metadata, dict):
-            errors.append(f"{p}: missing 'metadata' block")
+        if "metadata" in doc and "mosaic" in (doc["metadata"] or {}):
+            errors.append(f"{p}: move 'metadata.mosaic' to mosaic.yaml")
+        m = p.parent / "mosaic.yaml"
+        if not m.exists():
+            errors.append(f"{m}: missing")
             continue
-        mosaic_meta = metadata.get("mosaic")
+        with open(m) as f:
+            mosaic_meta = yaml.safe_load(f)
         if not isinstance(mosaic_meta, dict):
-            errors.append(f"{p}: missing 'metadata.mosaic' block")
+            errors.append(f"{m}: not a YAML mapping")
             continue
         if not mosaic_meta.get("name"):
-            errors.append(f"{p}: mosaic.name is required")
+            errors.append(f"{m}: name is required")
         if not mosaic_meta.get("backend"):
-            errors.append(f"{p}: mosaic.backend is required")
+            errors.append(f"{m}: backend is required")
         ad = mosaic_meta.get("ad_strategy")
         if ad is not None and ad not in ("autodiff", "adjoint", "hybrid", "null"):
             errors.append(
-                f"{p}: mosaic.ad_strategy={ad!r} not in (autodiff, adjoint, hybrid, null)"
+                f"{m}: ad_strategy={ad!r} not in (autodiff, adjoint, hybrid, null)"
             )
         color = mosaic_meta.get("color")
         if color is not None and not re.match(r"^#[0-9a-fA-F]{6}$", color):
-            errors.append(f"{p}: mosaic.color={color!r} is not valid hex (#RRGGBB)")
+            errors.append(f"{m}: color={color!r} is not valid hex (#RRGGBB)")
         for bool_field in ("uses_gpu", "differentiable"):
             val = mosaic_meta.get(bool_field)
             if val is not None and not isinstance(val, bool):
-                errors.append(f"{p}: mosaic.{bool_field}={val!r} must be a boolean")
+                errors.append(f"{m}: {bool_field}={val!r} must be a boolean")
         if mosaic_meta.get("backend") == "jax" and mosaic_meta.get("uses_gpu", True):
             env = doc.get("env") or {}
             for key, want in JAX_GPU_ENV.items():
