@@ -22,7 +22,7 @@ import pytest
 
 from .helpers import image_available
 
-_IMAGE = "ins_navier_stokes_grid:latest"
+_IMAGE = "ins_jl_navier_stokes_grid:latest"
 _SRC_DIR = (
     Path(__file__).parents[1]
     / "mosaic"

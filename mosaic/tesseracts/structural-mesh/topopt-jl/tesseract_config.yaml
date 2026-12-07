@@ -1,4 +1,4 @@
-name: topopt_jl_structural_grid
+name: topopt_jl_structural_mesh
 version: "0.1.0"
 description: >
   TopOpt.jl HEX8 FEM linear-elasticity solver with SIMP penalisation, Julia + Ferrite.jl
