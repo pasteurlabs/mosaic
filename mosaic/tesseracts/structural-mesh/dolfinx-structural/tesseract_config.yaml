@@ -22,6 +22,12 @@ metadata:
     numerics: "CG+AMG (GAMG)"
     ad_strategy: adjoint
     differentiable: true
+    gradient_method: >
+      Discrete adjoint from dolfinx-adjoint (pyadjoint). Each VJP replays the recorded
+      forward solve at the requested density, then solves the adjoint system, so it
+      takes one forward and one adjoint solve, both by CG with algebraic multigrid
+      (PETSc GAMG). The tape and its forward and adjoint solvers are reused across calls
+      that differ only in the density.
     uses_gpu: false
     internal_dtype: float64
     doc_url: "https://fenicsproject.org/"

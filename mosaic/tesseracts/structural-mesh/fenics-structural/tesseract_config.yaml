@@ -22,6 +22,11 @@ metadata:
     numerics: "Direct (MUMPS)"
     ad_strategy: adjoint
     differentiable: true
+    gradient_method: >
+      Discrete adjoint from dolfin-adjoint (pyadjoint). Each VJP replays the recorded
+      forward solve at the requested density, then solves the adjoint system, so it
+      takes one forward and one adjoint solve, both with MUMPS. The tape and the
+      compiled forms are reused across calls that differ only in the density.
     uses_gpu: false
     internal_dtype: float64
     doc_url: "https://fenicsproject.org/"

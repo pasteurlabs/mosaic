@@ -21,6 +21,11 @@ metadata:
     numerics: "Projection, Euler"
     ad_strategy: autodiff
     differentiable: true
+    gradient_method: >
+      Reverse-mode AD with Warp's tape through each kernel of the projection scheme,
+      including the FFT pressure solve on periodic boxes. On the channel, the
+      conjugate-gradient pressure solve has a hand-written backward that runs one
+      adjoint CG solve per step. Each VJP re-runs the forward simulation under the tape.
     uses_gpu: true
     internal_dtype: float32
     doc_url: "https://github.com/NVIDIA/warp"

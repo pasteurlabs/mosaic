@@ -78,6 +78,18 @@ def test_ad_strategy_values(problem_config):
         )
 
 
+def test_gradient_method_set_for_differentiable_solvers(problem_config):
+    """Differentiable solvers describe their gradient, forward-only ones don't."""
+    for spec in problem_config.solvers:
+        differentiable = bool(spec.differentiable) or spec.ad_strategy is not None
+        if differentiable:
+            assert spec.gradient_method, f"{spec.name}: missing gradient_method"
+        else:
+            assert not spec.gradient_method, (
+                f"{spec.name}: gradient_method set on a forward-only solver"
+            )
+
+
 def test_exclusion_keys_are_strings(problem_config):
     """Exclusion keys and values must be well-formed.
 

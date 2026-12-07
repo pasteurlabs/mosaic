@@ -1048,8 +1048,8 @@ class IcSpec:
 class SolverSpec:
     """Runtime descriptor for a single solver registered in a Problem.
 
-    Most per-solver fields (name, scheme, backend, ad_strategy, differentiable,
-    uses_gpu, internal_dtype, description, doc_url) are populated by
+    Most per-solver fields (name, scheme, backend, ad_strategy, gradient_method,
+    differentiable, uses_gpu, internal_dtype, description, doc_url) are populated by
     :func:`discover_solvers` from the solver's ``tesseract_config.yaml`` —
     that YAML is the ground truth, problem configs only set per-(solver,
     problem) overrides (``input_overrides`` / ``exclusions`` /
@@ -1088,6 +1088,10 @@ class SolverSpec:
     ad_strategy: AdStrategy | None = None
     # How gradients are computed. See :class:`AdStrategy` for the taxonomy.
     # ``None`` is the non-differentiable sentinel (no gradient support).
+    gradient_method: str = ""
+    # How the VJP is computed, in one or two sentences for readers of the
+    # results: the machinery, what each call re-runs or reuses, and the linear
+    # solves it takes. Empty for forward-only solvers.
     internal_dtype: str = "float32"
     # Floating-point precision used internally by the solver. One of "float32"
     # or "float64". Solvers that compute in float64 but return float32 outputs
@@ -1153,6 +1157,7 @@ def discover_solvers(tesseract_dir: str | Path) -> dict[str, SolverSpec]:
             discretization: FE                  # FD | FV | FE | LBM | Spectral
             numerics: "Direct (UMFPACK)"        # short numerics description
             ad_strategy: autodiff               # autodiff | adjoint | hybrid | null
+            gradient_method: "..."              # how the VJP is computed, 1-2 sentences
             differentiable: true                # explicit VJP flag
             uses_gpu: true
             internal_dtype: float32
@@ -1252,6 +1257,7 @@ def discover_solvers(tesseract_dir: str | Path) -> dict[str, SolverSpec]:
             linestyle=None,
             marker=None,
             ad_strategy=meta.get("ad_strategy"),
+            gradient_method=_txt("gradient_method"),
             differentiable=meta.get("differentiable"),
             uses_gpu=meta.get("uses_gpu", True),
             internal_dtype=meta.get("internal_dtype", "float32"),
