@@ -67,8 +67,9 @@ metadata:
             consequences: [too-slow]
             symptom: The default rule over-integrates Q1 elasticity on affine cells.
             evidence: >
-              On the Firedrake adapter in PR 403 with the integer SIMP exponent,
-              this rule reduced the 2500-step Adam run from 81.88 s to 73.65 s
-              (one CPU core, median of two runs per setting).
+              https://github.com/pasteurlabs/mosaic/pull/404#issuecomment-7261747798
+              (128 x 2 x 64 mesh, one apply and one VJP, 2.189 s before and
+              1.942 s after, median of three warm pairs on one CPU core, with
+              compliance and gradient unchanged byte for byte).
         provenance: contributor
     deviations: []
