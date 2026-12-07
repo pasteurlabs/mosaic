@@ -58,6 +58,8 @@ A canonical schema usually describes more than any single solver implements. The
 
 A differentiable solver (`differentiable: true`) also implements `vector_jacobian_product`. A solver without gradients sets `differentiable: false` and leaves the VJP out, and the experiments that need one skip it.
 
+[]{#gradients-come-from-the-library} The VJP has to come from the library's own differentiation, such as its automatic differentiation or its adjoint. Where the library can't differentiate a step, a VJP rule for that step is an `L2` intervention. A gradient derived by hand for the benchmark problem in place of one the library already computes is not accepted, even when it is faster. A closed-form compliance sensitivity that relies on the structural problem being self-adjoint is one example. Such a derivation would work the same way in every solver's wrapper, so it would measure the wrapper instead of the library. If the library takes a shortcut like this inside its own gradient call, it counts as the library's behavior and needs no record.
+
 ## 5. List the dependencies
 
 `tesseract_requirements.txt` is a pip requirements file that tesseract-core installs when it builds the image. Its last line is `../../../mosaic_shared`, the relative path from the solver directory to the shared schema package, which makes the canonical schemas importable inside the container.
