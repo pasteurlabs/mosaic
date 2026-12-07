@@ -552,12 +552,13 @@ def run_experiment(
         def _call_with_sampler(name: str, t: Any, val: Any) -> dict:
             """Run one kernel invocation under a :class:`MemoryPoller`.
 
-            The poller's ``vram_peak_mib`` / ``ram_peak_mib`` get merged into
-            the kernel's metrics via :func:`dict.setdefault`, so kernels that
-            measure their own (the cost suite, over warmup and trials only)
-            take precedence. Each sample is one NVML and one Docker stats
-            query (a few ms) every half second, so every kernel result gets
-            its peak VRAM/RAM without per-kernel boilerplate.
+            The poller's ``vram_peak_mib`` / ``ram_peak_mib`` /
+            ``cpu_busy_mean`` get merged into the kernel's metrics via
+            :func:`dict.setdefault`, so kernels that measure their own (the
+            cost suite, over warmup and trials only) take precedence. Each
+            sample is one NVML and one Docker stats query (a few ms) every
+            half second, so every kernel result gets its peak VRAM/RAM
+            without per-kernel boilerplate.
             """
             with MemoryPoller(
                 current_worker_context().gpu_id, container_id_from_tesseract(t)

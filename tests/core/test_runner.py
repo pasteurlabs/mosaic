@@ -21,7 +21,7 @@ import threading
 import jax.numpy as jnp
 import pytest
 
-from mosaic.benchmarks.core import runner
+from mosaic.benchmarks.core import hardware, runner
 from mosaic.benchmarks.core.harness import classify_failure
 
 # ── Module-level constants ────────────────────────────────────────────────────
@@ -833,6 +833,9 @@ def test_tracked_tesseract_tracks_the_served_container_by_name(monkeypatch):
     class Container:
         name = "tesseract-abc123"
 
+        def __init__(self):
+            self.attrs = {"Config": {"Env": ["PATH=/usr/bin", "OMP_NUM_THREADS=1"]}}
+
     class FakeTesseract:
         _serve_context = Container()
 
@@ -846,9 +849,12 @@ def test_tracked_tesseract_tracks_the_served_container_by_name(monkeypatch):
             return self._serve_context
 
     monkeypatch.setattr(runner.Tesseract, "from_image", lambda *a, **k: FakeTesseract())
+    monkeypatch.setattr(hardware, "_container_thread_env", {})
     with runner._tracked_tesseract("solver:latest", None, None):
         assert "tesseract-abc123" in runner._live_containers
     assert "tesseract-abc123" not in runner._live_containers
+    # The container's thread settings, from its docker inspect config.
+    assert hardware._container_thread_env == {"solver:latest": {"OMP_NUM_THREADS": "1"}}
 
 
 # ── Dead containers ───────────────────────────────────────────────────────────

@@ -6,16 +6,19 @@
 Covers:
 - ``sample_vram_mib``: excludes driver-reserved memory (NVML v2), with a v1
   fallback for drivers without it.
-- ``sample_container_ram_mib``: ``docker stats`` arithmetic (usage minus
-  inactive page cache) on cgroup v1 and v2 payloads.
-- ``MemoryPoller``: records the peak, samples once more on exit, and leaves a
-  key ``None`` when its source is disabled.
+- ``sample_container_stats``: ``docker stats`` arithmetic (usage minus
+  inactive page cache) on cgroup v1 and v2 payloads, and the container's CPU
+  time from the same payload.
+- ``MemoryPoller``: records the peak, samples once more on exit, derives the
+  mean CPU use from the first and last samples, and leaves a key ``None``
+  when its source is disabled.
 - ``run_timed_trials``: reports the poller's peaks for the given device and
   container.
 """
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -23,7 +26,7 @@ import pytest
 from mosaic.benchmarks.core import harness, memory
 from mosaic.benchmarks.core.memory import (
     MemoryPoller,
-    sample_container_ram_mib,
+    sample_container_stats,
     sample_vram_mib,
 )
 
@@ -31,13 +34,13 @@ MIB = 1024 * 1024
 
 
 class _FakeContainer:
-    def __init__(self, memory_stats: dict) -> None:
-        self._memory_stats = memory_stats
+    def __init__(self, memory_stats: dict, cpu_stats: dict | None = None) -> None:
+        self._payload = {"memory_stats": memory_stats, "cpu_stats": cpu_stats or {}}
         self.stats_kwargs: dict = {}
 
     def stats(self, **kwargs) -> dict:
         self.stats_kwargs = kwargs
-        return {"memory_stats": self._memory_stats}
+        return self._payload
 
 
 class _FakeClient:
@@ -49,8 +52,10 @@ class _FakeClient:
         return self._container
 
 
-def _patch_docker(monkeypatch, memory_stats: dict) -> _FakeContainer:
-    container = _FakeContainer(memory_stats)
+def _patch_docker(
+    monkeypatch, memory_stats: dict, cpu_stats: dict | None = None
+) -> _FakeContainer:
+    container = _FakeContainer(memory_stats, cpu_stats)
     monkeypatch.setattr(memory, "_docker_client", lambda: _FakeClient(container))
     return container
 
@@ -88,7 +93,7 @@ def test_vram_falls_back_to_v1_without_v2(monkeypatch):
     assert sample_vram_mib(0) == pytest.approx(778.0)
 
 
-# ── sample_container_ram_mib ──────────────────────────────────────────────────
+# ── sample_container_stats ────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize("key", ["inactive_file", "total_inactive_file"])
@@ -97,19 +102,32 @@ def test_container_ram_excludes_inactive_page_cache(monkeypatch, key):
     container = _patch_docker(
         monkeypatch, {"usage": 900 * MIB, "stats": {key: 300 * MIB}}
     )
-    assert sample_container_ram_mib("c") == pytest.approx(600.0)
+    assert sample_container_stats("c")[0] == pytest.approx(600.0)
     # One-shot: without it the daemon waits about a second for a CPU sample.
     assert container.stats_kwargs == {"stream": False, "one_shot": True}
 
 
 def test_container_ram_without_cache_stats_is_usage(monkeypatch):
     _patch_docker(monkeypatch, {"usage": 512 * MIB})
-    assert sample_container_ram_mib("c") == pytest.approx(512.0)
+    assert sample_container_stats("c")[0] == pytest.approx(512.0)
 
 
 def test_container_ram_without_usage_is_none(monkeypatch):
     _patch_docker(monkeypatch, {})
-    assert sample_container_ram_mib("c") is None
+    assert sample_container_stats("c")[0] is None
+
+
+def test_container_cpu_time_comes_from_the_same_payload(monkeypatch):
+    """``total_usage`` is in nanoseconds; one-shot leaves ``precpu_stats`` empty."""
+    _patch_docker(
+        monkeypatch, {"usage": 512 * MIB}, {"cpu_usage": {"total_usage": 2_500_000_000}}
+    )
+    assert sample_container_stats("c") == (pytest.approx(512.0), pytest.approx(2.5))
+
+
+def test_container_without_cpu_stats_keeps_its_ram(monkeypatch):
+    _patch_docker(monkeypatch, {"usage": 512 * MIB})
+    assert sample_container_stats("c") == (pytest.approx(512.0), None)
 
 
 # ── MemoryPoller ──────────────────────────────────────────────────────────────
@@ -119,10 +137,31 @@ def test_poller_records_peak_including_the_exit_sample(monkeypatch):
     """A block shorter than the interval still gets its exit sample."""
     level = {"vram": 100.0}
     monkeypatch.setattr(memory, "sample_vram_mib", lambda _gpu: level["vram"])
-    monkeypatch.setattr(memory, "sample_container_ram_mib", lambda _cid: 7.0)
+    monkeypatch.setattr(memory, "sample_container_stats", lambda _cid: (7.0, None))
     with MemoryPoller(0, "c", interval=60.0) as poller:
         level["vram"] = 500.0  # a pool the call leaves allocated
-    assert poller.summary == {"vram_peak_mib": 500.0, "ram_peak_mib": 7.0}
+    assert poller.summary == {
+        "vram_peak_mib": 500.0,
+        "ram_peak_mib": 7.0,
+        "cpu_busy_mean": None,
+    }
+
+
+def test_poller_cpu_use_is_cpu_time_over_wall_time(monkeypatch):
+    """Three cores busy: the container's CPU time grows 3 s per wall second."""
+    clock = {"t": 100.0}
+    sampled = threading.Event()
+
+    def fake_stats(_cid):
+        clock["t"] += 2.0
+        sampled.set()
+        return 7.0, 3.0 * clock["t"]
+
+    monkeypatch.setattr(memory, "time", SimpleNamespace(monotonic=lambda: clock["t"]))
+    monkeypatch.setattr(memory, "sample_container_stats", fake_stats)
+    with MemoryPoller(None, "c", interval=60.0) as poller:
+        assert sampled.wait(timeout=5.0)  # the entry sample
+    assert poller.summary["cpu_busy_mean"] == pytest.approx(3.0)
 
 
 def test_poller_disabled_sources_report_none(monkeypatch):
@@ -130,18 +169,26 @@ def test_poller_disabled_sources_report_none(monkeypatch):
         raise AssertionError("disabled source was queried")
 
     monkeypatch.setattr(memory, "sample_vram_mib", _never)
-    monkeypatch.setattr(memory, "sample_container_ram_mib", _never)
+    monkeypatch.setattr(memory, "sample_container_stats", _never)
     with MemoryPoller(None, None, interval=60.0) as poller:
         pass
-    assert poller.summary == {"vram_peak_mib": None, "ram_peak_mib": None}
+    assert poller.summary == {
+        "vram_peak_mib": None,
+        "ram_peak_mib": None,
+        "cpu_busy_mean": None,
+    }
 
 
 def test_poller_skips_failed_samples(monkeypatch):
     monkeypatch.setattr(memory, "sample_vram_mib", lambda _gpu: None)
-    monkeypatch.setattr(memory, "sample_container_ram_mib", lambda _cid: None)
+    monkeypatch.setattr(memory, "sample_container_stats", lambda _cid: (None, None))
     with MemoryPoller(0, "c", interval=60.0) as poller:
         pass
-    assert poller.summary == {"vram_peak_mib": None, "ram_peak_mib": None}
+    assert poller.summary == {
+        "vram_peak_mib": None,
+        "ram_peak_mib": None,
+        "cpu_busy_mean": None,
+    }
 
 
 # ── run_timed_trials ──────────────────────────────────────────────────────────
@@ -156,12 +203,12 @@ def test_run_timed_trials_reports_peaks_of_device_and_container(monkeypatch):
         queried.append(("gpu", gpu_id))
         return level["vram"]
 
-    def fake_ram(container_id):
+    def fake_stats(container_id):
         queried.append(("container", container_id))
-        return 5.0
+        return 5.0, None
 
     monkeypatch.setattr(memory, "sample_vram_mib", fake_vram)
-    monkeypatch.setattr(memory, "sample_container_ram_mib", fake_ram)
+    monkeypatch.setattr(memory, "sample_container_stats", fake_stats)
 
     def fn():
         level["vram"] += 10.0  # an allocator pool that only grows
@@ -169,13 +216,17 @@ def test_run_timed_trials_reports_peaks_of_device_and_container(monkeypatch):
     result = harness.run_timed_trials(
         fn, n_trials=3, wall_limit_s=10.0, gpu_id=0, container_id="solver-c"
     )
-    assert result.mem == {"vram_peak_mib": 50.0, "ram_peak_mib": 5.0}
+    assert result.mem == {
+        "vram_peak_mib": 50.0,
+        "ram_peak_mib": 5.0,
+        "cpu_busy_mean": None,
+    }
     assert set(queried) == {("gpu", 0), ("container", "solver-c")}
 
 
 def test_run_timed_trials_failure_keeps_peaks(monkeypatch):
     monkeypatch.setattr(memory, "sample_vram_mib", lambda _gpu: 42.0)
-    monkeypatch.setattr(memory, "sample_container_ram_mib", lambda _cid: None)
+    monkeypatch.setattr(memory, "sample_container_stats", lambda _cid: (None, None))
 
     def fn():
         raise RuntimeError("RESOURCE_EXHAUSTED: out of memory")

@@ -1,14 +1,14 @@
 # Copyright 2026 Pasteur Labs. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Background-polled memory sampler for GPU VRAM and container RAM.
+"""Background-polled sampler for GPU VRAM, container RAM and container CPU use.
 
 * :func:`sample_vram_mib` — single-shot NVML query.
-* :func:`sample_container_ram_mib` — single-shot Docker-SDK query.
+* :func:`sample_container_stats` — single-shot Docker-SDK query.
 * :func:`container_id_from_tesseract` — pull the container name from a
   served Tesseract handle (via ``container_info()``).
 * :class:`MemoryPoller` — context manager that records the **peak**
-  observed VRAM and RAM over a block of work.
+  observed VRAM and RAM and the mean CPU use over a block of work.
 
 What the numbers mean:
 
@@ -25,6 +25,10 @@ What the numbers mean:
   therefore at least the pool the points before it left behind. Sweeps run
   in increasing size order, so a recorded peak is the running maximum of the
   true per-point peaks.
+* CPU use is the container's CPU time over the polled window divided by its
+  wall time, so 1.0 means one core kept busy on average. It counts every
+  process and thread in the container, including ones a solver does not
+  declare, such as BLAS or OpenMP threads.
 
 Single-shot queries are best-effort (no NVIDIA driver, no Docker socket,
 container gone → ``None``) so callers degrade gracefully on CPU-only
@@ -34,6 +38,7 @@ hosts.
 from __future__ import annotations
 
 import threading
+import time
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -129,33 +134,41 @@ def sample_vram_mib(gpu_id: int | str) -> float | None:
         return None
 
 
-def sample_container_ram_mib(container_id: str) -> float | None:
-    """Memory of a Docker container, in MiB, via the Docker SDK.
+def sample_container_stats(container_id: str) -> tuple[float | None, float | None]:
+    """Memory in MiB and cumulative CPU time in seconds of a Docker container.
 
-    Computed like ``docker stats``: the cgroup's usage minus its inactive
+    Both come from one ``docker stats`` payload via the Docker SDK. Memory is
+    computed like ``docker stats``: the cgroup's usage minus its inactive
     page cache (``inactive_file`` on cgroup v2, ``total_inactive_file`` on
-    v1). ``one_shot`` skips the second sample the daemon otherwise waits
-    about a second for to compute CPU usage.
+    v1). CPU time is ``cpu_stats.cpu_usage.total_usage`` (nanoseconds), the
+    CPU time the container has used since it started. ``one_shot`` skips the
+    second sample the daemon otherwise waits about a second for to compute
+    CPU usage, so rates are left to the caller (see :class:`MemoryPoller`).
 
-    Returns ``None`` on any failure (no Docker socket, container gone,
+    Either value is ``None`` on failure (no Docker socket, container gone,
     missing stats field).
     """
     client = _docker_client()
     if client is None:
-        return None
+        return None, None
     try:
         container = client.containers.get(container_id)
-        mem = container.stats(stream=False, one_shot=True).get("memory_stats", {})
-        usage = mem.get("usage")
-        if usage is None:
-            return None
+        payload = container.stats(stream=False, one_shot=True)
+    except Exception:
+        return None, None
+    ram = cpu = None
+    mem = payload.get("memory_stats", {})
+    usage = mem.get("usage")
+    if usage is not None:
         stats = mem.get("stats", {})
         inactive = stats.get("inactive_file", stats.get("total_inactive_file", 0))
         if inactive < usage:
             usage -= inactive
-        return float(usage) / (1024 * 1024)
-    except Exception:
-        return None
+        ram = float(usage) / (1024 * 1024)
+    total_ns = payload.get("cpu_stats", {}).get("cpu_usage", {}).get("total_usage")
+    if total_ns is not None:
+        cpu = total_ns / 1e9
+    return ram, cpu
 
 
 def container_id_from_tesseract(t: object) -> str | None:
@@ -175,15 +188,17 @@ def container_id_from_tesseract(t: object) -> str | None:
 
 
 class MemoryPoller:
-    """Poll GPU VRAM and container RAM in a daemon thread at fixed intervals.
+    """Poll GPU VRAM and container stats in a daemon thread at fixed intervals.
 
-    Records the **peak** observed value over the lifetime of the context,
+    Records the **peak** observed memory over the lifetime of the context,
     sampling on entry, every ``interval`` seconds, and once more on exit.
     The exit sample covers blocks shorter than ``interval``; since allocator
     pools stay allocated after a call, it sees what the call left resident.
-    Sampling is best-effort: any GPU/container that returns ``None`` from
-    its query is silently skipped that round, and the corresponding key in
-    :attr:`summary` is ``None`` if no sample ever succeeded.
+    The container's mean CPU use comes from its CPU time at the first and
+    last samples. Sampling is best-effort: any GPU/container that returns
+    ``None`` from its query is silently skipped that round, and the
+    corresponding key in :attr:`summary` is ``None`` if no sample ever
+    succeeded.
 
     Example::
 
@@ -193,13 +208,14 @@ class MemoryPoller:
             except Exception:
                 ...  # poller still stops cleanly
         mem = poller.summary
-        # {"vram_peak_mib": float | None, "ram_peak_mib": float | None}
+        # {"vram_peak_mib": float | None, "ram_peak_mib": float | None,
+        #  "cpu_busy_mean": float | None}
 
     Args:
         gpu_id: GPU index for NVML (int or str). ``None`` disables VRAM
             sampling.
         container_id: Docker container ID/name. ``None`` disables
-            container-RAM sampling.
+            container RAM and CPU sampling.
         interval: Seconds between samples (default 0.5).
     """
 
@@ -215,6 +231,8 @@ class MemoryPoller:
         self._stop = threading.Event()
         self._vram: list[float] = []
         self._ram: list[float] = []
+        # (monotonic time, container CPU seconds) per successful sample
+        self._cpu: list[tuple[float, float]] = []
         self._thread: threading.Thread | None = None
 
     def __enter__(self) -> Self:
@@ -230,7 +248,7 @@ class MemoryPoller:
 
     @property
     def summary(self) -> dict:
-        """Peak VRAM and RAM observed during the context.
+        """Peak VRAM and RAM and mean CPU use observed during the context.
 
         Keys:
             ``vram_peak_mib`` — max VRAM across all samples, or ``None`` if
@@ -238,10 +256,19 @@ class MemoryPoller:
             ``ram_peak_mib``  — max container RAM across all samples, or
                 ``None`` if ``container_id`` was ``None`` or every query
                 failed.
+            ``cpu_busy_mean`` — container CPU seconds between the first and
+                last samples divided by the wall time between them, or
+                ``None`` with fewer than two samples.
         """
+        cpu_busy = None
+        if len(self._cpu) > 1:
+            (t0, c0), (t1, c1) = self._cpu[0], self._cpu[-1]
+            if t1 > t0:
+                cpu_busy = (c1 - c0) / (t1 - t0)
         return {
             "vram_peak_mib": max(self._vram) if self._vram else None,
             "ram_peak_mib": max(self._ram) if self._ram else None,
+            "cpu_busy_mean": cpu_busy,
         }
 
     def _sample(self) -> None:
@@ -250,9 +277,11 @@ class MemoryPoller:
             if v is not None:
                 self._vram.append(v)
         if self._container_id is not None:
-            r = sample_container_ram_mib(self._container_id)
+            r, c = sample_container_stats(self._container_id)
             if r is not None:
                 self._ram.append(r)
+            if c is not None:
+                self._cpu.append((time.monotonic(), c))
 
     def _loop(self) -> None:
         while not self._stop.is_set():
