@@ -537,8 +537,13 @@ def _physical_cores() -> int:
 
 
 def _decompose(workdir: Path, n_cells: int) -> int:
-    """Split the case over the available cores; returns the number of processes."""
-    n_procs = min(_physical_cores(), n_cells // _CELLS_PER_PROCESS)
+    """Split the case over the available cores; returns the number of processes.
+
+    The cores are the physical ones this process may run on, or
+    ``MOSAIC_CPU_BUDGET`` if set.
+    """
+    budget = int(os.environ.get("MOSAIC_CPU_BUDGET") or _physical_cores())
+    n_procs = min(budget, n_cells // _CELLS_PER_PROCESS)
     if n_procs < 2:
         return 1
     _render(

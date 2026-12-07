@@ -292,10 +292,17 @@ def _apply_via_image(tag: str, inputs: dict, output_key: str):
     tag is opened through the same tracked-container context the runner uses.
     ``gpus=None`` runs CPU-only (no ``--gpus`` flag).
     """
-    from mosaic.benchmarks.core.resources import container_memory_args
+    from mosaic.benchmarks.core.resources import (
+        container_cpu_args,
+        container_memory_args,
+    )
     from mosaic.benchmarks.core.runner import _tracked_tesseract, safe_apply
 
-    docker_args = ["--no-healthcheck", *container_memory_args()]
+    docker_args = [
+        "--no-healthcheck",
+        *container_memory_args(),
+        *container_cpu_args(),
+    ]
     with _tracked_tesseract(tag, None, docker_args) as t:
         return safe_apply(t, inputs, output_key)
 
@@ -438,7 +445,10 @@ def _generate_trajectories(
 
     import numpy as np
 
-    from mosaic.benchmarks.core.resources import container_memory_args
+    from mosaic.benchmarks.core.resources import (
+        container_cpu_args,
+        container_memory_args,
+    )
     from mosaic.benchmarks.core.runner import (
         _tracked_tesseract,
         build_all,
@@ -453,7 +463,11 @@ def _generate_trajectories(
     console.print(f"    Building {spec.solver}...")
     tags = build_all(replace(cfg, solvers=[solver]))
     phys = {**run.get("physics", {}), "domain_extent": cfg.domain_extent}
-    docker_args = ["--no-healthcheck", *container_memory_args()]
+    docker_args = [
+        "--no-healthcheck",
+        *container_memory_args(),
+        *container_cpu_args(),
+    ]
     with _tracked_tesseract(tags[solver.name], ["all"], docker_args) as t:
 
         def advance(v: np.ndarray, dt: float, steps: int) -> np.ndarray:
