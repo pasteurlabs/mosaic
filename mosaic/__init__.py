@@ -17,6 +17,14 @@ Quick start::
     tags = {"exponax": "exponax:latest", ...}
     results = cfg.experiments["gradient/fd_check"].fn(cfg, tags)
 
+Published solver images::
+
+    from mosaic import get_solver_image
+
+    get_solver_image(
+        "exponax"
+    )  # "ghcr.io/pasteurlabs/mosaic/exponax_navier_stokes_grid:..."
+
 Experiments are written as small *kernels* decorated with
 :func:`mosaic.benchmarks.core.experiment.experiment` and registered on a
 :class:`Problem` via :meth:`Problem.add_experiment`. Per-suite kernels
@@ -25,6 +33,7 @@ Experiments are written as small *kernels* decorated with
 """
 
 from mosaic.benchmarks.core.config import IcSpec, Problem, SolverSpec
+from mosaic.benchmarks.core.images import get_solver_image
 from mosaic.benchmarks.problems import PROBLEMS, get_config
 from mosaic.benchmarks.problems.shared import cost, forward, gradient, optimization
 
@@ -39,6 +48,7 @@ __all__ = [
     # Evaluation suites
     "forward",
     "get_config",
+    "get_solver_image",
     "gradient",
     "optimization",
 ]

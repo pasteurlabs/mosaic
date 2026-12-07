@@ -77,11 +77,10 @@ The last command builds the CPU-only heat-transfer solvers and runs a reduced fo
 
 ## Use solvers in your own code
 
-Every solver is a standalone Tesseract that you can call from your own JAX or PyTorch code without the benchmark harness. Build the image once, then differentiate through it with [tesseract-jax](https://github.com/pasteurlabs/tesseract-jax):
+Every solver is a standalone Tesseract that you can call from your own JAX or PyTorch code without the benchmark harness. CI publishes each solver's image, so you can differentiate through it with [tesseract-jax](https://github.com/pasteurlabs/tesseract-jax) right away:
 
 ```bash
 pip install -e . tesseract-jax
-tesseract build mosaic/tesseracts/navier-stokes-grid/exponax
 ```
 
 ```python
@@ -89,11 +88,12 @@ import jax
 import jax.numpy as jnp
 from tesseract_core import Tesseract
 from tesseract_jax import apply_tesseract
+from mosaic import get_solver_image
 from mosaic.mosaic_shared.problems.navier_stokes_grid import make_vortex_ic
 
 inputs = {"v0": make_vortex_ic(N=64, seed=42), "viscosity": jnp.array([0.01]), "steps": 50}
 
-with Tesseract.from_image("exponax_navier_stokes_grid:latest") as t:
+with Tesseract.from_image(get_solver_image("navier-stokes-grid/exponax")) as t:
     def loss(v0):
         return jnp.mean(apply_tesseract(t, {**inputs, "v0": v0})["result"] ** 2)
 

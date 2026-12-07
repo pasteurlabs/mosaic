@@ -164,6 +164,19 @@ jobs:
             echo "Skipping :latest tag — only main pushes update :latest"
           fi
 
+          # A release commit also gets the release version, which
+          # mosaic.get_solver_image() defaults to. Release PRs are squash-merged
+          # with the title "chore: release vX.Y.Z" (release.yml), so the subject
+          # identifies them without waiting for the tag, which release.yml
+          # creates in parallel.
+          SUBJECT=$(git log -1 --format=%s "${IMAGE_SHA}")
+          if [[ "${{ github.ref }}" == "refs/heads/main" && "$SUBJECT" =~ ^chore:\ release\ (v[0-9]+\.[0-9]+\.[0-9]+)( |$) ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+            docker tag "${LOCAL_IMAGE}" "${GHCR_BASE}:${VERSION}"
+            docker push "${GHCR_BASE}:${VERSION}"
+            echo "Pushed ${GHCR_BASE}:${VERSION}"
+          fi
+
       # ── PR path: export the built image as an artifact ───────────────
       # A fork PR's default token can neither push to nor (for a private
       # package) pull from GHCR. So instead of publishing, save the built image
