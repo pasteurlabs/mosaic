@@ -6,6 +6,7 @@ description: >
   reverse-mode AD; used to anchor cross-solver comparisons.
 build_config:
   package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
     - ["./case_templates", "/tesseract/case_templates"]
 
   extra_packages:

@@ -1,4 +1,3 @@
 jax-cfd==0.2.1
 jax[cuda12]==0.10.0
 equinox==0.13.8
-../../../mosaic_shared

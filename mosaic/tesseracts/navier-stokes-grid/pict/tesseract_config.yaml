@@ -10,7 +10,8 @@ description: >
   linear solves stop at an absolute residual and would cut the adjoint solves
   short for small cotangents. PICT has no releases; this runs commit 72a6e86.
 build_config:
-  package_data: []
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
   target_platform: "linux/amd64"
   # skip_checks: PISOtorch_simulation asserts torch.cuda.is_available() at
   # import time, which fails in the GPU-less Docker build environment.

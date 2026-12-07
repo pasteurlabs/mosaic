@@ -28,7 +28,7 @@ def test_all_problems_load():
 
 
 def test_problems_load_without_mosaic_shared():
-    """The harness environment does not install ``mosaic_shared``, only images do.
+    """The harness imports ``mosaic.mosaic_shared``; only solvers import ``mosaic_shared``.
 
     The registry skips a problem config that fails to import, so import each
     one directly.

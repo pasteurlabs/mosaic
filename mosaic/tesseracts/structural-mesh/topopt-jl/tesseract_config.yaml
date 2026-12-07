@@ -9,6 +9,7 @@ build_config:
   # Julia 1.12, which ships OpenSSL 3.5; bookworm's Python has 3.0, trixie's 3.5.
   base_image: "debian:trixie-slim"
   package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
     - ["./solver.jl", "/tesseract/solver.jl"]
   custom_build_steps:
     - "RUN apt-get update -qq && apt-get install -y -q --no-install-recommends wget ca-certificates libpython3.13 gcc g++ && rm -rf /var/lib/apt/lists/*"

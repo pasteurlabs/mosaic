@@ -10,7 +10,7 @@ You need a development install of Mosaic (see [Setup](contributing.qmd#setup)) a
 
 ## 1. Create the solver directory
 
-Each solver lives in its own directory, `mosaic/tesseracts/<domain>/<solver>/`, with three files: `tesseract_config.yaml`, `tesseract_api.py` and `tesseract_requirements.txt`. There is no registration step in Python, since the harness picks up every subdirectory whose `tesseract_config.yaml` has a `metadata.mosaic` block. The directory name, with hyphens replaced by underscores, becomes the solver key that exclusions, input overrides and plot styles refer to.
+Each solver lives in its own directory, `mosaic/tesseracts/<domain>/<solver>/`, with three files: `tesseract_config.yaml`, `tesseract_api.py` and `tesseract_requirements.txt`, and a copy of the canonical schemas in `mosaic_shared/` (see [Subclass the canonical schemas](#subclass-the-canonical-schemas)). There is no registration step in Python, since the harness picks up every subdirectory whose `tesseract_config.yaml` has a `metadata.mosaic` block. The directory name, with hyphens replaced by underscores, becomes the solver key that exclusions, input overrides and plot styles refer to.
 
 ## 2. Describe the solver in `tesseract_config.yaml`
 
@@ -50,6 +50,8 @@ The structure of this file comes from tesseract-core, whose [endpoint reference]
 
 Each domain defines a canonical `InputSchema` and `OutputSchema` in `mosaic/mosaic_shared/problems/<domain>/schemas.py`, with the domain name in underscores. Every solver of the domain subclasses them, so that all solvers read and write the same fields, and may add solver-specific inputs with defaults. The canonical fields carry no gradient annotations. A differentiable solver wraps the fields it differentiates with `make_differentiable(base, [...])` from `mosaic_shared.schema_types`, as the docstring of each canonical schema module shows.
 
+Solvers import the schemas from their own copy of the package, in the `mosaic_shared/` directory next to `tesseract_api.py`, so that a solver directory builds and runs on its own, also outside this repository. Edit the schemas in `mosaic/mosaic_shared/` only. The `vendor-mosaic-shared` pre-commit hook writes the copies and CI fails if one is out of date. For a new solver, run `pre-commit run vendor-mosaic-shared --all-files` once to create its copy.
+
 A canonical schema usually describes more than any single solver implements. The `navier-stokes-grid` schema, for instance, also covers 3D boxes, channel flow around an obstacle and a body force. A solver must raise an error on any input it doesn't support instead of quietly solving a different problem, typically in a Pydantic `model_validator` on its `InputSchema`. For `navier-stokes-grid`, `mosaic_shared.problems.navier_stokes_grid.channel` has helpers that reject unsupported boundary conditions. Experiments the solver can't run also need [exclusions](#exclusions-and-overrides).
 
 ### Endpoints
@@ -60,7 +62,13 @@ A differentiable solver (`differentiable: true`) also implements `vector_jacobia
 
 ## 5. List the dependencies
 
-`tesseract_requirements.txt` is a pip requirements file that tesseract-core installs when it builds the image. Its last line is `../../../mosaic_shared`, the relative path from the solver directory to the shared schema package, which makes the canonical schemas importable inside the container.
+`tesseract_requirements.txt` is a pip requirements file that tesseract-core installs when it builds the image. The canonical schemas are not listed there. Instead, every solver copies its `mosaic_shared/` into the image next to `tesseract_api.py`, with this entry in `tesseract_config.yaml`:
+
+```yaml
+build_config:
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
+```
 
 Runtimes that pip can't install go into `custom_build_steps` in `tesseract_config.yaml`. Several existing solvers do this, for example `ins-jl` for Julia and `openfoam` for OpenFOAM, and the [pasteurlabs/tesseracts](https://github.com/pasteurlabs/tesseracts) repository collects more patterns.
 

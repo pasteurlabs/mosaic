@@ -22,12 +22,6 @@ resolution-markers = [
     "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
-[manifest]
-members = [
-    "mosaic-bench",
-    "mosaic-shared",
-]
-
 [[package]]
 name = "absl-py"
 version = "2.5.1"
@@ -1622,7 +1616,6 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
-    { name = "mosaic-shared" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -1636,7 +1629,6 @@ requires-dist = [
     { name = "docker", specifier = ">=6" },
     { name = "filelock", specifier = ">=3" },
     { name = "jax", extras = ["cpu"] },
-    { name = "mosaic-shared", marker = "extra == 'dev'", editable = "mosaic/mosaic_shared" },
     { name = "numpy" },
     { name = "nvidia-ml-py" },
     { name = "optax" },
@@ -1656,21 +1648,6 @@ requires-dist = [
     { name = "vl-convert-python", specifier = ">=1.9" },
 ]
 provides-extras = ["dev"]
-
-[[package]]
-name = "mosaic-shared"
-version = "0.1.0"
-source = { editable = "mosaic/mosaic_shared" }
-dependencies = [
-    { name = "pydantic" },
-    { name = "tesseract-core", extra = ["runtime"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "pydantic" },
-    { name = "tesseract-core", extras = ["runtime"] },
-]
 
 [[package]]
 name = "multidict"
