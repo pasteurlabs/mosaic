@@ -11,6 +11,7 @@ steps" columns, and empty columns / an empty memory row dropped.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import altair as alt
@@ -51,9 +52,11 @@ def _hardware_str(results: list[dict], cfg: Problem) -> str:
     """Describe the hardware behind the cost plot for its subtitle.
 
     GPU-capable solvers are described by the GPU they ran on, CPU-only ones
-    (OpenFOAM, deal.II, FEniCS, ...) by their CPU, and the per-curve
-    (GPU)/(CPU) legend tags say which is which. In CI the two kinds run on
-    different machines, so each solver's own hardware record is used.
+    (OpenFOAM, deal.II, FEniCS, ...) by their CPU and its physical core
+    count where recorded, e.g. "GPU solvers on Tesla T4, CPU solvers on AMD
+    EPYC 7763 (8 cores)". The per-curve (GPU)/(CPU) legend tags say which
+    solver is which. In CI the two kinds run on different machines, so each
+    solver's own hardware record is used.
     """
     hw_by_solver: dict[str, dict] = {}
     for result in results:
@@ -65,13 +68,14 @@ def _hardware_str(results: list[dict], cfg: Problem) -> str:
         if spec.uses_gpu and hw.get("gpus"):
             gpus.append(hw["gpus"][0].split(",")[0].strip())
         elif hw.get("cpu"):
-            cpus.append(_short_cpu(hw["cpu"]))
+            cpu, cores = _short_cpu(hw["cpu"]), hw.get("cpu_physical_cores")
+            cpus.append(f"{cpu} ({cores} cores)" if cores else cpu)
     parts = []
     if gpus:
-        parts.append("GPU " + " / ".join(dict.fromkeys(gpus)))
+        parts.append("GPU solvers on " + " and ".join(dict.fromkeys(gpus)))
     if cpus:
-        parts.append("CPU " + " / ".join(dict.fromkeys(cpus)))
-    return " · ".join(parts)
+        parts.append("CPU solvers on " + " and ".join(dict.fromkeys(cpus)))
+    return ", ".join(parts)
 
 
 def _short_cpu(cpu: str) -> str:
@@ -79,8 +83,7 @@ def _short_cpu(cpu: str) -> str:
 
     ``"AMD EPYC 7V12 64-Core Processor"`` → ``"AMD EPYC 7V12"``.
     """
-    for noise in ("64-Core Processor", "Processor", "CPU", "(R)", "(TM)"):
-        cpu = cpu.replace(noise, "")
+    cpu = re.sub(r"\d+-Core|Processor|CPU|\(R\)|\(TM\)", "", cpu)
     return " ".join(cpu.split())
 
 
@@ -478,7 +481,7 @@ def build_cost(ctx: Ctx, suffix: str = "") -> alt.TopLevelMixin | None:
         data=df,
         spacing=10,
     )
-    title = alt.Title(TITLE, subtitle=f"Hardware: {hw}" if hw else [], anchor="middle")
+    title = alt.Title(TITLE, subtitle=hw or [], anchor="middle")
     return grid.add_params(pick).properties(title=title)
 
 
