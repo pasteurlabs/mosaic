@@ -97,6 +97,9 @@ def get_hardware_info(tags: dict[str, str] | None = None) -> dict:
         (int): CPU model and core counts. Solver containers get no CPU limit,
         so these are the cores a CPU solver can use.
       * ``ram_gb`` (float): total RAM.
+      * ``cpu_budget`` (int): ``MOSAIC_CPU_BUDGET``, the most cores a solver
+        running on several MPI processes may use, if set. Containers get it
+        through :func:`~mosaic.benchmarks.core.resources.container_cpu_args`.
       * ``thread_env`` (dict[str, str]): thread-count environment variables of
         the harness process, empty when none is set. Containers do not
         inherit them.
@@ -134,6 +137,10 @@ def get_hardware_info(tags: dict[str, str] | None = None) -> dict:
         info["ram_gb"] = round(psutil.virtual_memory().total / 1e9, 1)
     except Exception:
         logger.debug("CPU core / RAM probe failed", exc_info=True)
+
+    budget = os.environ.get("MOSAIC_CPU_BUDGET")
+    if budget:
+        info["cpu_budget"] = int(budget)
 
     info["thread_env"] = {
         k: v for k, v in sorted(os.environ.items()) if _THREAD_ENV.search(k)

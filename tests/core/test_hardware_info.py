@@ -85,3 +85,21 @@ def test_no_container_thread_env_without_containers(monkeypatch):
     monkeypatch.setattr(hardware, "_container_thread_env", {})
     assert "container_thread_env" not in hardware.get_hardware_info({"Dummy": "x:1"})
     assert "container_thread_env" not in hardware.get_hardware_info()
+
+
+def test_cpu_budget_is_recorded_and_passed_to_containers(monkeypatch):
+    from mosaic.benchmarks.core.resources import container_cpu_args
+
+    monkeypatch.setattr(hardware, "_nvml_ready", lambda: None)
+    monkeypatch.setenv("MOSAIC_CPU_BUDGET", "4")
+    assert hardware.get_hardware_info()["cpu_budget"] == 4
+    assert container_cpu_args() == ["--env", "MOSAIC_CPU_BUDGET=4"]
+
+
+def test_no_cpu_budget_without_the_variable(monkeypatch):
+    from mosaic.benchmarks.core.resources import container_cpu_args
+
+    monkeypatch.setattr(hardware, "_nvml_ready", lambda: None)
+    monkeypatch.delenv("MOSAIC_CPU_BUDGET", raising=False)
+    assert "cpu_budget" not in hardware.get_hardware_info()
+    assert container_cpu_args() == []

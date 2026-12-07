@@ -141,8 +141,10 @@ with Tesseract.from_image("fenics_structural_mesh:latest") as t:
 
 The thermal domain follows the same pattern with `mosaic.mosaic_shared.problems.thermal_mesh.make_default_inputs(...)`.
 
-## GPU and memory
+## GPU, CPU cores and memory
 
 `Tesseract.from_image` gives the container no GPU unless you ask for one. For solvers that use a GPU (shown in the [solver reference](solvers.qmd)), pass the device, for example `Tesseract.from_image(image, gpus=["0"])`. Without it, some of them fall back to the CPU, which can be much slower.
+
+Some CPU solvers run on several MPI processes once a problem is large enough, as their records in the [solver reference](solvers.qmd) say. They use the physical cores the container can see, which is every core of the machine unless you restrict it. To set the most cores they may use, pass `environment={"MOSAIC_CPU_BUDGET": "4"}`, or give the container fewer cores with `docker_args=["--cpuset-cpus", "0-3"]`. The benchmark harness passes `MOSAIC_CPU_BUDGET` on to every solver if you set it for `mosaic run`.
 
 Solvers that differentiate with reverse-mode AD usually keep every state of the rollout in memory, so memory use grows with the number of steps and can exhaust RAM or VRAM on long rollouts. The [solver reference](solvers.qmd) lists each solver's AD strategy, and the [results](results/index.qmd) show where each one ran out of memory or time in the benchmark. `from_image` also accepts `memory` to cap the container's memory.

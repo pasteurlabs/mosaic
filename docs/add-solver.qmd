@@ -62,6 +62,12 @@ A differentiable solver (`differentiable: true`) also implements `vector_jacobia
 
 []{#gradients-come-from-the-library} The VJP has to come from the library's own differentiation, such as its automatic differentiation or its adjoint. Where the library can't differentiate a step, a VJP rule for that step is an `L2` intervention. A gradient derived by hand for the benchmark problem in place of one the library already computes is not accepted, even when it is faster. A closed-form compliance sensitivity that relies on the structural problem being self-adjoint is one example. Such a derivation would work the same way in every solver's wrapper, so it would measure the wrapper instead of the library. If the library takes a shortcut like this inside its own gradient call, it counts as the library's behavior and needs no record.
 
+### Running on several processes
+
+A served Tesseract is a single process. Solvers built to run under MPI, such as those on PETSc, can still use several cores through `mosaic_shared.mpi`. `mpi.run(fn, *args, processes=n)` runs `fn(*args)` on `n` MPI processes and returns the result from rank 0. The processes start with `mpirun` on the first call and stay up for later ones, so the solver's caches stay warm. With `n = 1`, the function runs in the server process instead. It must be a module-level function in `tesseract_api.py` that runs correctly on every rank, with picklable arguments and return value. To choose `n`, `mpi.process_count(work, min_work_per_process)` divides the work by the minimum and caps the result at the CPU budget, which is `MOSAIC_CPU_BUDGET` if set and otherwise the physical cores the container can see. The FEniCSx structural solver shows the pattern.
+
+Record the minimum work per process as an `L0` intervention, as the FEniCSx and OpenFOAM records do, with `tuned: true` if it was chosen by measuring alternatives. The helper itself is shared infrastructure, like the setup caches, and gets no record of its own.
+
 ## 5. List the dependencies
 
 `tesseract_requirements.txt` is a pip requirements file that tesseract-core installs when it builds the image. The canonical schemas are not listed there. Instead, every solver copies its `mosaic_shared/` into the image next to `tesseract_api.py`, with this entry in `tesseract_config.yaml`:

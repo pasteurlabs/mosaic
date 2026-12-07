@@ -35,3 +35,15 @@ def container_memory_args() -> list[str]:
     limit_bytes = int(total_bytes * min(frac, 1.0))
     # Docker --memory accepts bytes directly.
     return ["--memory", str(limit_bytes)]
+
+
+def container_cpu_args() -> list[str]:
+    """Return Docker CLI args that pass the harness's CPU budget to a container.
+
+    ``MOSAIC_CPU_BUDGET`` (a number of cores), if set, is passed on as the
+    container's variable of the same name. Solvers that run on several MPI
+    processes use at most that many cores. Returns e.g.
+    ``["--env", "MOSAIC_CPU_BUDGET=4"]``, or an empty list if unset.
+    """
+    budget = os.environ.get("MOSAIC_CPU_BUDGET", "")
+    return ["--env", f"MOSAIC_CPU_BUDGET={budget}"] if budget else []
