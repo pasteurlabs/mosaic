@@ -946,6 +946,72 @@ def test_continue_keeps_solvers_finished_before_a_crash(
     }
 
 
+def test_narrowed_continue_keeps_the_other_solvers_checkpoints(
+    ns_grid_tags, tmp_path, monkeypatch
+):
+    """A --continue run narrowed to the crashed solver with ``-s`` keeps the
+    checkpoints of the solvers that finished before the crash. A later run
+    narrowed to those solvers saves them without rerunning them, and drops the
+    checkpoint once result.json holds every solver.
+    """
+    import dataclasses
+    import json
+
+    from mosaic.benchmarks.core import runner
+    from mosaic.benchmarks.problems.shared import forward
+
+    monkeypatch.setenv("MOSAIC_RESULTS_DIR", str(tmp_path))
+    cfg, tags = ns_grid_tags
+    first, victim = cfg.solver_names[:2]
+    tags = {
+        first: tags[first],
+        victim: f"inprocess:{DUMMY_NS_GRID.parent}/./{DUMMY_NS_GRID.name}",
+    }
+    monkeypatch.setattr(cfg, "experiments", dict(cfg.experiments))
+    monkeypatch.setattr(cfg, "plot_fns", dict(cfg.plot_fns))
+    cfg.add_experiment(
+        "forward/dummy_narrowed_resume",
+        forward.agreement,
+        ic={"name": "multimode", "seed": 0},
+        physics={"N": 4, "nu": [0.01, 0.05], "dt": 0.01, "steps": 1},
+    )
+    cfg = dataclasses.replace(
+        cfg, solvers=[s for s in cfg.solvers if s.name in (first, victim)]
+    )
+    run = cfg.experiments["forward/dummy_narrowed_resume"].fn
+    real_apply = forward.safe_apply
+    ran = []
+
+    def crash_on_victim(*args, **kwargs):
+        tag = runner.current_worker_context().image_tag
+        ran.append(tag)
+        if tag == tags[victim] and kill:
+            raise KeyboardInterrupt
+        return real_apply(*args, **kwargs)
+
+    monkeypatch.setattr(forward, "safe_apply", crash_on_victim)
+    kill = True
+    with pytest.raises(KeyboardInterrupt):
+        run(cfg, tags)
+
+    kill = False
+    only_victim = dataclasses.replace(
+        cfg, solvers=[s for s in cfg.solvers if s.name == victim]
+    )
+    run(only_victim, tags, resume=True)
+
+    ran.clear()
+    only_first = dataclasses.replace(
+        cfg, solvers=[s for s in cfg.solvers if s.name == first]
+    )
+    run(only_first, tags, resume=True)
+    assert ran == []
+    out_dir = tmp_path / "ns-grid" / "forward" / "dummy_narrowed_resume"
+    saved = json.loads((out_dir / "result.json").read_text())
+    assert {e["solver"] for e in saved["results"]} == {first, victim}
+    assert not (out_dir / "result_partial.json").exists()
+
+
 @pytest.mark.parametrize(
     "problem, exp_key",
     [

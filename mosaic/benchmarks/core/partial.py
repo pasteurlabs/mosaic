@@ -37,13 +37,15 @@ from pathlib import Path
 
 from filelock import FileLock
 
-from .io import save_json
+from .io import save_json, try_load_json
 
 
 def write_partial(
     out_dir: Path,
     payload: dict,
     lock: threading.Lock | None = None,
+    *,
+    merge: bool = False,
 ) -> None:
     """Atomically snapshot *payload* to ``<out_dir>/result_partial.json``.
 
@@ -52,13 +54,25 @@ def write_partial(
     use. The optional in-process ``lock`` argument additionally serialises
     threaded harness writes that share the same closure-captured payload
     dict (the parallel-GPU dispatch path in ``run_with_gpu_pool``).
+
+    With ``merge``, the ``by_solver`` entries already in the file are kept
+    unless *payload* replaces them, so a ``--continue`` run narrowed by
+    ``-s`` or ``--only`` doesn't drop the other solvers' checkpoints.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "result_partial.json"
     if lock is not None:
         lock.acquire()
     try:
         with FileLock(out_dir / ".save_experiment.lock"):
-            save_json(payload, out_dir / "result_partial.json")
+            existing = try_load_json(path) if merge else None
+            on_disk = existing.get("by_solver") if isinstance(existing, dict) else None
+            if isinstance(on_disk, dict):
+                payload = {
+                    **payload,
+                    "by_solver": {**on_disk, **payload.get("by_solver", {})},
+                }
+            save_json(payload, path)
     finally:
         if lock is not None:
             lock.release()

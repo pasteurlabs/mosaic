@@ -63,6 +63,7 @@ from mosaic.benchmarks.core.io import (
     results_dir,
     save_field_snapshots_npz,
     save_harness_result,
+    try_load_json,
 )
 from mosaic.benchmarks.core.memory import MemoryPoller, container_id_from_tesseract
 from mosaic.benchmarks.core.partial import (
@@ -586,6 +587,7 @@ def run_experiment(
             _snapshots: dict = snapshots,
             _run: dict = run,
             _lock: threading.Lock = _partial_lock,
+            _merge: bool = bool(overrides.get("resume")),
         ) -> None:
             if _snapshots.get(name):
                 write_partial_snapshots(_out_dir, name, _snapshots[name])
@@ -600,6 +602,7 @@ def run_experiment(
                     "params": _run,
                 },
                 _lock,
+                merge=_merge,
             )
 
         def _work(
@@ -870,8 +873,15 @@ def run_experiment(
         # Once result.json holds every solver the checkpoint lists (its result
         # or its failure), it is no longer a point to resume from. Left behind,
         # it would make a later --continue skip those solvers, including the
-        # cells --only reruns.
-        saved = set(by_solver) | set(solver_failures)
+        # cells --only reruns. result.json also holds solvers that earlier runs
+        # saved, which a run narrowed by -s or --only doesn't hold itself.
+        on_disk = try_load_json(out_dir / "result.json") or {}
+        saved = (
+            set(by_solver)
+            | set(solver_failures)
+            | {entry["solver"] for entry in on_disk.get("results", [])}
+            | set(on_disk.get("_solver_failures") or {})
+        )
         if done_solvers_in_partial(out_dir / "result_partial.json") <= saved:
             for partial in ("result_partial.json", "result_partial.npz"):
                 (out_dir / partial).unlink(missing_ok=True)
