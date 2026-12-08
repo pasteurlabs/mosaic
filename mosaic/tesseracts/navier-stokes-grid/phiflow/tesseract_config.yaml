@@ -7,7 +7,8 @@ description: >
   Gradients via JAX autodiff with adjoint CG solves.
 build_config:
   base_image: "nvidia/cuda:12.6.3-runtime-ubuntu24.04"
-  package_data: []
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
 env:
   XLA_PYTHON_CLIENT_PREALLOCATE: "false"
   XLA_PYTHON_CLIENT_MEM_FRACTION: "0.95"

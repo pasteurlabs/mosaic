@@ -5,7 +5,8 @@ description: >
   — the first PyTorch backend in thermal-mesh. Gradients via PyTorch autograd through the FE
   solve; GPU-native.
 build_config:
-  package_data: []
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
   # No CUDA base image needed: the cu121 torch wheel installs its own CUDA
   # runtime via nvidia-* pip packages. The GPU driver is injected at runtime
   # by nvidia-container-toolkit on the host.

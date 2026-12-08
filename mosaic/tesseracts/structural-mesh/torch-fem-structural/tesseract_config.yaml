@@ -5,7 +5,8 @@ description: >
   (E_max − E_min)·ρ^p — the PyTorch backend in structural-mesh. Gradient ∂C/∂ρ via
   PyTorch autograd through the FE solve (implicit-function-theorem adjoint); GPU-native.
 build_config:
-  package_data: []
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
   # No CUDA base image needed: the cu121 torch wheel installs its own CUDA
   # runtime via nvidia-* pip packages. The GPU driver is injected at runtime
   # by nvidia-container-toolkit on the host.

@@ -15,17 +15,16 @@ uv sync --extra dev
 uv run pre-commit install
 ```
 
-With pip, install the shared schema package first, since `mosaic-shared` is not on PyPI:
+With pip:
 
 ```bash
 python -m venv .venv
 . .venv/bin/activate
-pip install -e mosaic/mosaic_shared
 pip install -e ".[dev]"
 pre-commit install
 ```
 
-The hooks run on every commit. They lint and format Python with ruff, format JSON, YAML, Markdown and TOML with prettier, and run a few file checks. Run the tests with `uv run pytest` (or `pytest` in the pip environment).
+The hooks run on every commit. They lint and format Python with ruff, format JSON, YAML, Markdown and TOML with prettier, copy the canonical schemas into every solver directory (see [Add a solver](add-solver.qmd#subclass-the-canonical-schemas)), and run a few file checks. Run the tests with `uv run pytest` (or `pytest` in the pip environment).
 
 ## Contribution paths {#contribution-paths}
 
