@@ -11,6 +11,7 @@ import sys
 
 import pytest
 
+from mosaic.benchmarks.core.config import discover_solvers
 from mosaic.benchmarks.problems import PROBLEMS, get_config
 
 
@@ -25,6 +26,27 @@ def test_all_problems_load():
     for name in PROBLEMS:
         cfg = get_config(name)
         assert cfg.name == name
+
+
+def test_discover_solvers_reads_mosaic_yaml(tmp_path):
+    """A solver is a directory with a mosaic.yaml next to its tesseract_config.yaml."""
+    solver = tmp_path / "my-solver"
+    solver.mkdir()
+    (solver / "tesseract_config.yaml").write_text(
+        "name: my_solver_image\ndescription: Solves it.\n"
+    )
+    (solver / "mosaic.yaml").write_text("name: My Solver\nbackend: jax\n")
+    plain = tmp_path / "plain-tesseract"
+    plain.mkdir()
+    (plain / "tesseract_config.yaml").write_text("name: plain\n")
+
+    specs = discover_solvers(tmp_path)
+
+    assert list(specs) == ["my_solver"]
+    spec = specs["my_solver"]
+    assert (spec.name, spec.backend) == ("My Solver", "jax")
+    assert spec.image_tag == "my_solver_image:latest"
+    assert spec.description == "Solves it."
 
 
 def test_problems_load_without_mosaic_shared():

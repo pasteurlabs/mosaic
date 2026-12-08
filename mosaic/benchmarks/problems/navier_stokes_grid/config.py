@@ -89,7 +89,7 @@ _TESSERACT_SLUG = "navier-stokes-grid"
 
 # ── Solver registry ──────────────────────────────────────────────────────────
 # Per-solver fields (name, scheme, color, AD strategy, …) live in each
-# tesseract's ``tesseract_config.yaml`` under ``metadata.mosaic``.
+# tesseract's ``mosaic.yaml``.
 # Only per-(solver, problem) overrides (input_overrides / exclusions) are
 # applied here.
 

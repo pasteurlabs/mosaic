@@ -1,0 +1,33 @@
+name: "deal.II"
+backend: cpp
+family: fem
+scheme: "FEM Q1 linear elasticity (SIMP, forward-only)"
+discretization: FE
+numerics: "Direct (UMFPACK)"
+ad_strategy: null
+differentiable: false
+uses_gpu: false
+internal_dtype: float64
+doc_url: "https://www.dealii.org/"
+# What it took to run deal.II here, beyond writing the assembly loop the
+# library is designed for. Format: mosaic/benchmarks/core/interventions.py.
+abstraction: framework
+interventions:
+  - id: umfpack-direct-solve
+    title: Solves the system directly with UMFPACK
+    level: L0
+    necessity: choice
+    tuned: true
+    what: >
+      Solves the assembled system with deal.II's SparseDirectUMFPACK
+      instead of the CG with SSOR preconditioning of the step-8 tutorial
+      the assembly follows.
+    why:
+      structural:
+        consequences: [too-slow]
+        symptom: >
+          With the tutorial's SSOR-preconditioned CG the solver runs 1.7
+          times slower at nx = 128, with the same compliance.
+        evidence: "#271, notes."
+    provenance: mosaic-team
+deviations: []

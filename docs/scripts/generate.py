@@ -316,9 +316,9 @@ def load_solver(path: Path) -> dict | None:
     physics, backend = path.parent.name, path.name
     spec = _get_spec(physics, backend)
 
-    # The YAML metadata.mosaic block is the authoritative per-container
-    # source; SolverSpec is used only as a fallback when a key is missing.
-    yaml_mosaic = (config.get("metadata") or {}).get("mosaic") or {}
+    # mosaic.yaml is the authoritative per-container source; SolverSpec is
+    # used only as a fallback when a key is missing.
+    yaml_mosaic = views.iv.load_meta(path)
     setups = views.iv.DOMAIN_SETUPS.get(physics, ())
     record, _ = views.iv.parse_record(yaml_mosaic, setups or None)
 
