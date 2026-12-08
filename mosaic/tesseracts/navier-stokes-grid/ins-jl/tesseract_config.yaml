@@ -1,4 +1,4 @@
-name: ins_navier_stokes_grid
+name: ins_jl_navier_stokes_grid
 version: "0.1.0"
 description: >
   Julia staggered finite-volume solver with pressure projection and RK4 time integration,

@@ -27,6 +27,19 @@ JAX_GPU_ENV = {
     "XLA_PYTHON_CLIENT_MEM_FRACTION": "0.95",
 }
 
+
+def expected_image_name(solver: str, domain: str) -> str:
+    """``<solver>_<domain>``, not repeating a domain word the solver ends with.
+
+    For example ``exponax_navier_stokes_grid``, and ``fenics_structural_mesh``
+    for ``structural-mesh/fenics-structural``.
+    """
+    first, _, rest = domain.partition("-")
+    if solver.endswith(f"-{first}") and rest:
+        domain = rest
+    return f"{solver}_{domain}".replace("-", "_")
+
+
 errors: list[str] = []
 configs = sorted(Path("mosaic/tesseracts").rglob("tesseract_config.yaml"))
 
@@ -43,6 +56,10 @@ for p in configs:
             continue
         if "name" not in doc:
             errors.append(f"{p}: missing 'name' field")
+        else:
+            want = expected_image_name(p.parent.name, p.parent.parent.name)
+            if doc["name"] != want:
+                errors.append(f"{p}: name={doc['name']!r}, expected {want!r}")
         if "metadata" in doc and "mosaic" in (doc["metadata"] or {}):
             errors.append(f"{p}: move 'metadata.mosaic' to mosaic.yaml")
         m = p.parent / "mosaic.yaml"
