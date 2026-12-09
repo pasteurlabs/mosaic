@@ -19,11 +19,11 @@ Quick start::
 
 Published solver images::
 
-    from mosaic import get_solver_image
+    from mosaic import get_solver_image, list_solvers
 
-    get_solver_image(
-        "exponax"
-    )  # "ghcr.io/pasteurlabs/mosaic/exponax_navier_stokes_grid:..."
+    list_solvers()  # ["navier-stokes-grid/exponax", ...]
+    get_solver_image("navier-stokes-grid/exponax")
+    # "ghcr.io/pasteurlabs/mosaic/exponax_navier_stokes_grid:..."
 
 Experiments are written as small *kernels* decorated with
 :func:`mosaic.benchmarks.core.experiment.experiment` and registered on a
@@ -33,7 +33,7 @@ Experiments are written as small *kernels* decorated with
 """
 
 from mosaic.benchmarks.core.config import IcSpec, Problem, SolverSpec
-from mosaic.benchmarks.core.images import get_solver_image
+from mosaic.benchmarks.core.images import get_solver_image, list_solvers
 from mosaic.benchmarks.problems import PROBLEMS, get_config
 from mosaic.benchmarks.problems.shared import cost, forward, gradient, optimization
 
@@ -50,5 +50,6 @@ __all__ = [
     "get_config",
     "get_solver_image",
     "gradient",
+    "list_solvers",
     "optimization",
 ]

@@ -176,7 +176,7 @@ On pull requests:
 
 On every push to `main`:
 
-- `build-tesseracts.yml` builds every solver and pushes it to GHCR, tagged with the commit SHA and `latest`. Pull request runs pull unchanged solvers by the SHA tag and use `latest` as a build cache.
+- `build-tesseracts.yml` builds every solver and pushes it to GHCR, tagged with the commit SHA and `latest`. Pull request runs pull unchanged solvers by the SHA tag and use `latest` as a build cache. The images of a release commit, the merge of a `bot/release/<version>` pull request, are also tagged with the version, which `get_solver_image` pulls by default.
 - [`publish-results.yml`](https://github.com/pasteurlabs/mosaic/blob/main/.github/workflows/publish-results.yml) finds the benchmark run of the merged pull request, overlays its results on the `baseline` artifact and uploads the new baseline. It then renders the site from that result tree, uploads it and triggers a Read the Docs build. Runs are serialized, so two merges in quick succession can't overwrite each other's results.
 
 On a schedule, `bump_lockfile.yml` and `pre-commit-cron-updater.yml` refresh the lockfile and the pre-commit hooks weekly, and `cleanup-ghcr.yml` deletes old SHA-tagged images.

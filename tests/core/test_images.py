@@ -10,7 +10,7 @@ import subprocess
 import pytest
 
 from mosaic.benchmarks.core import images
-from mosaic.benchmarks.core.images import get_solver_image
+from mosaic.benchmarks.core.images import get_solver_image, list_solvers
 
 
 @pytest.mark.parametrize(
@@ -19,25 +19,29 @@ from mosaic.benchmarks.core.images import get_solver_image
 )
 def test_default_tag_follows_the_installed_version(monkeypatch, installed, tag):
     monkeypatch.setattr(images, "version", lambda _: installed)
-    assert get_solver_image("exponax", pull=False) == (
+    assert get_solver_image("navier-stokes-grid/exponax", pull=False) == (
         f"ghcr.io/pasteurlabs/mosaic/exponax_navier_stokes_grid:{tag}"
     )
 
 
-def test_domain_qualified_name_and_explicit_tag():
+def test_explicit_tag():
     assert get_solver_image("structural-mesh/jax-fem", tag="abc123", pull=False) == (
         "ghcr.io/pasteurlabs/mosaic/jax_fem_structural_mesh:abc123"
     )
 
 
-def test_ambiguous_solver_lists_the_choices():
-    with pytest.raises(ValueError, match=r"more than one.*structural-mesh/jax-fem"):
-        get_solver_image("jax-fem")
+def test_lists_solvers_by_domain():
+    solvers = list_solvers()
+    assert "navier-stokes-grid/exponax" in solvers
+    assert "structural-mesh/jax-fem" in solvers
 
 
-def test_unknown_solver():
-    with pytest.raises(ValueError, match="is not a solver"):
-        get_solver_image("no-such-solver")
+@pytest.mark.parametrize("solver", ["exponax", "no-such-domain/exponax"])
+def test_unknown_solver_lists_the_choices(solver):
+    with pytest.raises(
+        ValueError, match=r"is not a solver.*navier-stokes-grid/exponax"
+    ):
+        get_solver_image(solver)
 
 
 @pytest.mark.parametrize(("present", "pulled"), [(True, False), (False, True)])
@@ -49,5 +53,5 @@ def test_pulls_only_a_missing_image(monkeypatch, present, pulled):
         return subprocess.CompletedProcess(cmd, 0 if present else 1)
 
     monkeypatch.setattr(images.subprocess, "run", run)
-    get_solver_image("exponax", tag="latest")
+    get_solver_image("navier-stokes-grid/exponax", tag="latest")
     assert (["docker", "pull"] in calls) == pulled
