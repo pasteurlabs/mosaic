@@ -14,15 +14,25 @@ pip install -e .              # Mosaic, including the schemas and input helpers
 pip install tesseract-jax     # or: pip install tesseract-torch
 ```
 
-There are two ways to load a solver.
+There are three ways to load a solver.
 
-**From a built image.** This works for every solver, whatever language it is written in, and pins all of its dependencies. [`tesseract build`](https://docs.pasteurlabs.ai/projects/tesseract-core/latest/content/api/tesseract-cli.html#tesseract-build) builds the image once. The image is named after the `name` field in the solver's `tesseract_config.yaml` and tagged `latest`:
+**From a published image.** CI publishes the image of every solver on GitHub's container registry, built for x86-64 Linux. On other machines, such as Macs with Apple silicon, build the image yourself, since solvers can fail under emulation. `get_solver_image` takes a solver's `<domain>/<solver>` path, which `list_solvers` lists, pulls the image unless you already have it and returns its reference. The image is tagged with your Mosaic release, or `latest`, the image of the newest `main` commit, for a development install. [`Tesseract.from_image`](https://docs.pasteurlabs.ai/projects/tesseract-core/latest/content/api/tesseract-api.html#tesseract_core.Tesseract.from_image) starts the container, and stops it when the `with` block ends:
+
+```python
+from mosaic import get_solver_image
+from tesseract_core import Tesseract
+
+with Tesseract.from_image(get_solver_image("navier-stokes-grid/exponax")) as t:
+    ...
+```
+
+**From an image you build.** This works for every solver, including one you changed, whatever language it is written in, and pins all of its dependencies. [`tesseract build`](https://docs.pasteurlabs.ai/projects/tesseract-core/latest/content/api/tesseract-cli.html#tesseract-build) builds the image once. The image is named after the `name` field in the solver's `tesseract_config.yaml` and tagged `latest`:
 
 ```bash
 tesseract build mosaic/tesseracts/navier-stokes-grid/exponax
 ```
 
-[`Tesseract.from_image`](https://docs.pasteurlabs.ai/projects/tesseract-core/latest/content/api/tesseract-api.html#tesseract_core.Tesseract.from_image) then starts the container, and stops it when the `with` block ends:
+`Tesseract.from_image` then starts it:
 
 ```python
 from tesseract_core import Tesseract
