@@ -37,4 +37,21 @@ interventions:
           with default 3, since Pydantic turns an integer input into 3.0
           for the current float field.
     provenance: contributor
+  - id: affine-hex-quadrature
+    title: Uses exact two-point Gauss quadrature on affine hexahedra
+    level: L0
+    necessity: choice
+    what: >
+      Set the volume quadrature degree to two when every HEX8 cell is a
+      parallelepiped. Keep the compiler's default on other meshes.
+    why:
+      structural:
+        consequences: [too-slow]
+        symptom: The default rule over-integrates Q1 elasticity on affine cells.
+        evidence: >
+          https://github.com/pasteurlabs/mosaic/pull/404#issuecomment-7261747798
+          (128 x 2 x 64 mesh, one apply and one VJP, 2.189 s before and
+          1.942 s after, median of three warm pairs on one CPU core, with
+          compliance and gradient unchanged byte for byte).
+    provenance: contributor
 deviations: []
