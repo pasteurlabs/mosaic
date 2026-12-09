@@ -60,4 +60,35 @@ interventions:
           1.942 s after, median of three warm pairs on one CPU core, with
           compliance and gradient unchanged byte for byte).
     provenance: contributor
+  - id: mpi-processes
+    title: Runs larger meshes on several MPI processes
+    level: L0
+    necessity: choice
+    what: >
+      Meshes with at least 20,000 degrees of freedom are solved on several
+      MPI processes, one per 10,000 degrees of freedom and at most one per
+      physical core (or MOSAIC_CPU_BUDGET if set). Firedrake distributes
+      the mesh over them. The processes start on the first such call and
+      are kept for later ones. Smaller meshes are solved in the server
+      process.
+    why:
+      structural:
+        consequences: [too-slow]
+        symptom: >
+          On one process, apply plus VJP on the 128x2x64 mesh takes 6.5 s
+          against 3.2 s on two and 1.6 s on four.
+        notes: >
+          The floor of 10,000 degrees of freedom per process is the one
+          the FEniCSx record uses and was not tuned. Every run on several
+          processes was faster than one process, from 5,049 degrees of
+          freedom (32x2x16) up. Eight processes were slower than four on
+          the larger meshes, possibly because of the machine's two
+          efficiency cores and its load from other jobs. Compliance and
+          gradient matched one process exactly at float32 precision.
+        evidence: >
+          Medians of 3 warm apply plus VJP calls at 1, 2, 4 and 8
+          processes, on 32x2x16 to 128x2x64, on an Apple M1 Pro (8
+          performance and 2 efficiency cores) under Docker, shared with
+          other jobs, 2026-12-09; not yet published.
+    provenance: mosaic-team
 deviations: []
