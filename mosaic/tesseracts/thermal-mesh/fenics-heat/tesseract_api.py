@@ -10,6 +10,10 @@ gradient of the thermal compliance objective.
 
 CRITICAL import order: dolfin_adjoint must immediately follow dolfin so that
 it can monkey-patch solve/assemble and record operations on the adjoint tape.
+
+Problems with enough degrees of freedom run on several MPI processes (see
+``_DOFS_PER_PROCESS``) through ``mosaic_shared.mpi``. Every function except
+the endpoints and ``_unpack`` runs on every process.
 """
 
 import hashlib
@@ -42,6 +46,7 @@ except ImportError:
     pass
 # mosaic-intervention-end: mumps-adjoint-monkeypatch
 
+from mosaic_shared import mpi
 from mosaic_shared.problems.thermal_mesh import (
     InputSchema as _CanonicalInputSchema,
 )
@@ -98,54 +103,55 @@ def _build_fenics_mesh(pts: np.ndarray, cells: np.ndarray) -> Mesh:
         cells: Hex cell connectivity, shape (n_cells, 8), int64.
 
     Returns:
-        FEniCS Mesh object.
+        FEniCS Mesh object, distributed over the processes.
     """
-    mio_mesh = meshio.Mesh(
-        points=pts.astype(np.float64),
-        cells=[("hexahedron", cells.astype(np.int64))],
-    )
-    fd, xdmf_path = tempfile.mkstemp(suffix=".xdmf")
-    os.close(fd)
-    h5_path = xdmf_path.replace(".xdmf", ".h5")
-    try:
+    # Reading is collective, so every process reads the file rank 0 wrote.
+    comm = MPI.comm_world
+    xdmf_path = None
+    if comm.rank == 0:
+        mio_mesh = meshio.Mesh(
+            points=pts.astype(np.float64),
+            cells=[("hexahedron", cells.astype(np.int64))],
+        )
+        fd, xdmf_path = tempfile.mkstemp(suffix=".xdmf")
+        os.close(fd)
         meshio.write(xdmf_path, mio_mesh, file_format="xdmf")
-        mesh = Mesh()
-        with XDMFFile(xdmf_path) as xf:
+    xdmf_path = comm.bcast(xdmf_path, root=0)
+    try:
+        mesh = Mesh(comm)
+        with XDMFFile(comm, xdmf_path) as xf:
             xf.read(mesh)
     finally:
-        for p in (xdmf_path, h5_path):
-            if os.path.exists(p):
-                os.unlink(p)
+        comm.barrier()
+        if comm.rank == 0:
+            for p in (xdmf_path, xdmf_path.replace(".xdmf", ".h5")):
+                if os.path.exists(p):
+                    os.unlink(p)
     return mesh
 
 
 def _cell_reorder_map(
-    pts: np.ndarray, input_cells: np.ndarray, fenics_mesh: Mesh
+    pts: np.ndarray, input_cells: np.ndarray, DG0: FunctionSpace
 ) -> np.ndarray:
-    """Build FEniCS-cell-index → input-cell-index permutation via centroid matching.
+    """Map each DG0 dof this process owns to its input cell, by centroid matching.
 
-    FEniCS may reorder cells when loading a mesh. This function recovers the
-    mapping so that rho_values[input_idx] can be assigned to the correct
-    FEniCS DG0 DOF, and the adjoint gradient can be mapped back.
+    FEniCS may reorder cells when loading a mesh, and numbers dofs in its own
+    order. This mapping lets rho_values[input_idx] be assigned to the right
+    DG0 dof, and the adjoint gradient be mapped back.
 
     Args:
         pts: Input mesh node coordinates, shape (n_nodes, 3).
         input_cells: Input cell connectivity, shape (n_input_cells, 8).
-        fenics_mesh: The FEniCS Mesh built from the same data.
+        DG0: The DG0 space on the FEniCS Mesh built from the same data.
 
     Returns:
-        Array of shape (n_fenics_cells,) where entry j gives the input cell
-        index that corresponds to FEniCS cell j.
+        Array of shape (n_owned_dofs,) where entry j gives the input cell
+        index of DG0 dof j.
     """
     input_centroids = pts[input_cells].mean(axis=1)  # (n_cells, 3)
-
-    n_cells_f = fenics_mesh.num_cells()
-    fenics_centroids = np.array(
-        [Cell(fenics_mesh, i).midpoint().array() for i in range(n_cells_f)]
-    )  # (n_cells_f, 3)
-
+    # A DG0 dof sits at its cell's midpoint.
     tree = cKDTree(input_centroids)
-    _, fenics_to_input = tree.query(fenics_centroids)
+    _, fenics_to_input = tree.query(DG0.tabulate_dof_coordinates())
     return fenics_to_input
 
 
@@ -174,10 +180,11 @@ def _mark_neumann_facets(mesh: Mesh, neumann_mask_vals: np.ndarray) -> MeshFunct
     facet_markers.set_all(0)
     # Build facet-to-vertex connectivity (required before iterating).
     mesh.init(mesh.topology().dim() - 1, 0)
+    input_index = mesh.topology().global_indices(0)
     for facet in facets(mesh):
         if not facet.exterior():
             continue
-        verts = facet.entities(0)  # vertex global indices
+        verts = input_index[facet.entities(0)]
         groups = [
             int(neumann_mask_vals[v]) for v in verts if v < len(neumann_mask_vals)
         ]
@@ -207,13 +214,13 @@ def _mark_neumann_facets(mesh: Mesh, neumann_mask_vals: np.ndarray) -> MeshFunct
 
 
 def _nodal_residual(T: Function, target: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """Masked residual mask · (T − target), in dof order."""
-    if MPI.comm_world.size > 1:
-        raise RuntimeError(
-            "Nodal residual is not implemented for MPI parallel runs; "
-            "run with a single process (mpirun -n 1) instead."
-        )
+    """Masked residual mask · (T − target) on the dofs this process owns."""
     return mask * (T.vector().get_local() - target)
+
+
+def _sum(local: float) -> float:
+    """Sum of ``local`` over all processes."""
+    return MPI.sum(MPI.comm_world, local)
 
 
 class NodalSquaredErrorBlock(Block):
@@ -240,7 +247,7 @@ class NodalSquaredErrorBlock(Block):
     ) -> Any:
         """Re-evaluate the nodal sum during a tape replay."""
         r = _nodal_residual(inputs[0], self._target, self._mask)
-        return create_overloaded_object(float(np.dot(r, r)))
+        return create_overloaded_object(_sum(float(np.dot(r, r))))
 
     def evaluate_adj_component(
         self,
@@ -276,7 +283,7 @@ class NodalSquaredErrorBlock(Block):
         if T_dot is None:
             return None
         r = _nodal_residual(inputs[0], self._target, self._mask)
-        return 2.0 * float(np.dot(r, T_dot.vector().get_local()))
+        return 2.0 * _sum(float(np.dot(r, T_dot.vector().get_local())))
 
 
 def nodal_squared_error(T: Function, target: np.ndarray, mask: np.ndarray) -> Any:
@@ -284,7 +291,7 @@ def nodal_squared_error(T: Function, target: np.ndarray, mask: np.ndarray) -> An
     annotate = annotate_tape()
     with stop_annotating():
         r = _nodal_residual(T, target, mask)
-    output = create_overloaded_object(float(np.dot(r, r)))
+    output = create_overloaded_object(_sum(float(np.dot(r, r))))
     if annotate:
         block = NodalSquaredErrorBlock(T, target, mask)
         get_working_tape().add_block(block)
@@ -415,11 +422,11 @@ def _build_reduced_functionals(
         every later (rho, source).
     """
     mesh = _build_fenics_mesh(pts, cells)
-    fenics_to_input = _cell_reorder_map(pts, cells, mesh)
 
     # P1 (CG degree 1) for temperature; DG0 for piecewise-constant density.
     V = FunctionSpace(mesh, "CG", 1)
     DG0 = FunctionSpace(mesh, "DG", 0)
+    fenics_to_input = _cell_reorder_map(pts, cells, DG0)
     neumann_facet_markers = _mark_neumann_facets(mesh, neumann_mask_vals)
     # DOLFIN 2019.1.0 requires a facet MeshFunction (not vertex) for
     # DirichletBC.  A boundary facet is assigned Dirichlet group k if ALL
@@ -490,11 +497,14 @@ def _build_reduced_functionals(
     # NodalSquaredErrorBlock. mask is 0 at nodes the caller supplied no target
     # for, so the value and the adjoint seed cover the same node set by
     # construction.
-    d2v = dof_to_vertex_map(V)
+    # Input node of each owned dof. Owned dofs come first in local numbering.
+    n_owned = len(T_sol.vector().get_local())
+    d2v = dof_to_vertex_map(V)[:n_owned]
+    input_node = mesh.topology().global_indices(0)[d2v]
     T_tgt = np.asarray(target_temperature, dtype=np.float64)
-    has_target = d2v < len(T_tgt)
-    target_at_dofs = np.zeros(V.dim(), dtype=np.float64)
-    target_at_dofs[has_target] = T_tgt[d2v[has_target]]
+    has_target = input_node < len(T_tgt)
+    target_at_dofs = np.zeros(n_owned, dtype=np.float64)
+    target_at_dofs[has_target] = T_tgt[input_node[has_target]]
     mask_at_dofs = has_target.astype(np.float64)
 
     # mosaic-intervention: nodal-misfit-block
@@ -566,12 +576,12 @@ def _gradient_pair(
     reduced_functional: Any, n_input_cells: int, fenics_to_input: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """(d/drho, d/dsource) from one adjoint sweep, mapped to input cell order."""
-    d_rho_fn, d_source_fn = reduced_functional.derivative()
-    d_rho = np.zeros(n_input_cells)
-    d_rho[fenics_to_input] = d_rho_fn.vector().get_local()
-    d_source = np.zeros(n_input_cells)
-    d_source[fenics_to_input] = d_source_fn.vector().get_local()
-    return d_rho, d_source
+    return tuple(
+        mpi.gather_by_index(
+            MPI.comm_world, fenics_to_input, d.vector().get_local(), n_input_cells
+        )
+        for d in reduced_functional.derivative()
+    )
 
 
 def _solve_forward(
@@ -603,7 +613,8 @@ def _solve_forward(
     n_cells_f = len(fenics_to_input)
 
     rho_fn = Function(entry["rho_space"])
-    rho_fn.vector()[:] = np.clip(rho_values[fenics_to_input], 0.0, 1.0)
+    rho_fn.vector().set_local(np.clip(rho_values[fenics_to_input], 0.0, 1.0))
+    rho_fn.vector().apply("insert")
 
     source_fn = Function(entry["rho_space"])
     src_reordered = np.zeros(n_cells_f, dtype=np.float64)
@@ -611,7 +622,8 @@ def _solve_forward(
         inp_idx = int(fenics_to_input[fd_idx])
         if inp_idx < len(source_values):
             src_reordered[fd_idx] = float(source_values[inp_idx])
-    source_fn.vector()[:] = src_reordered
+    source_fn.vector().set_local(src_reordered)
+    source_fn.vector().apply("insert")
 
     J = entry["Chat"]([rho_fn, source_fn])
     # `ReducedFunctional.__call__` replays EVERY block on the tape, not only
@@ -635,22 +647,41 @@ def _solve_forward(
     }
 
 
-# ---------------------------------------------------------------------------
-# Tesseract endpoints
-# ---------------------------------------------------------------------------
+def _objectives(*args: Any) -> tuple[float, float]:
+    """Thermal compliance and identification error. ``args`` are `_solve_forward`'s."""
+    state = _solve_forward(*args)
+    return float(state["J"]), state["I_err"]
 
 
-def apply(inputs: InputSchema) -> OutputSchema:
-    """Forward pass: solve heat conduction and return both objectives.
+def _gradients(
+    cot_compliance: float, cot_id_error: float, *args: Any
+) -> tuple[np.ndarray, np.ndarray]:
+    """Cotangent-weighted gradients w.r.t. rho and source, in input cell order.
 
-    Args:
-        inputs: Validated InputSchema containing the density field, mesh,
-                boundary conditions, and material parameters.
-
-    Returns:
-        OutputSchema with thermal_compliance and identification_error, both
-        scalars, from a single replay of the tape.
+    ``args`` are those of `_solve_forward`. Each objective takes one adjoint
+    sweep, which yields d/drho and d/dsource together.
     """
+    state = _solve_forward(*args)
+    n_input_cells = state["n_input_cells"]
+    grad_rho = np.zeros(n_input_cells)
+    grad_source = np.zeros(n_input_cells)
+    for name, cot in (("Chat", cot_compliance), ("Ihat", cot_id_error)):
+        if cot != 0.0:
+            d_rho, d_source = _gradient_pair(
+                state[name], n_input_cells, state["fenics_to_input"]
+            )
+            grad_rho += d_rho * cot
+            grad_source += d_source * cot
+    return grad_rho, grad_source
+
+
+# Fewest degrees of freedom per MPI process (record: mpi-processes). Smaller
+# problems run in one process, in the server.
+_DOFS_PER_PROCESS = 10_000
+
+
+def _unpack(inputs: InputSchema) -> tuple[Any, ...]:
+    """The arguments of `_solve_forward`, from the padded inputs."""
     hm = inputs.hex_mesh
     pts = np.asarray(hm.points[: hm.n_points], dtype=np.float64)
     cells = np.asarray(hm.faces[: hm.n_faces], dtype=np.int64)
@@ -668,8 +699,8 @@ def apply(inputs: InputSchema) -> OutputSchema:
     vv = np.asarray(
         bc.neumann.values if bc.neumann else np.zeros((0, 1)), dtype=np.float64
     )
-
-    state = _solve_forward(
+    target = np.asarray(inputs.target_temperature, dtype=np.float64)
+    return (
         rho_values,
         source_values,
         pts,
@@ -680,12 +711,36 @@ def apply(inputs: InputSchema) -> OutputSchema:
         vv,
         inputs.k_max,
         inputs.p_exp,
-        np.asarray(inputs.target_temperature, dtype=np.float64),
+        target,
     )
 
+
+def _processes(args: tuple[Any, ...]) -> int:
+    """MPI processes for the mesh in ``args`` (as returned by `_unpack`)."""
+    return mpi.process_count(len(args[2]), _DOFS_PER_PROCESS)
+
+
+# ---------------------------------------------------------------------------
+# Tesseract endpoints
+# ---------------------------------------------------------------------------
+
+
+def apply(inputs: InputSchema) -> OutputSchema:
+    """Forward pass: solve heat conduction and return both objectives.
+
+    Args:
+        inputs: Validated InputSchema containing the density field, mesh,
+                boundary conditions, and material parameters.
+
+    Returns:
+        OutputSchema with thermal_compliance and identification_error, both
+        scalars, from a single replay of the tape.
+    """
+    args = _unpack(inputs)
+    J, I_err = mpi.run(_objectives, *args, processes=_processes(args))
     return OutputSchema(
-        thermal_compliance=np.float32(float(state["J"])),
-        identification_error=np.float32(state["I_err"]),
+        thermal_compliance=np.float32(J),
+        identification_error=np.float32(I_err),
     )
 
 
@@ -728,81 +783,23 @@ def vector_jacobian_product(
     if not want_rho and not want_source:
         return {}
 
-    hm = inputs.hex_mesh
-    pts = np.asarray(hm.points[: hm.n_points], dtype=np.float64)
-    cells = np.asarray(hm.faces[: hm.n_faces], dtype=np.int64)
-    rho_values = np.asarray(inputs.rho[: hm.n_faces], dtype=np.float64)
-    source_values = np.asarray(inputs.source[: hm.n_faces], dtype=np.float64)
-    bc = inputs.boundary_conditions
-    dm = np.asarray(bc.dirichlet.mask if bc.dirichlet else [])
-    dv = np.asarray(
-        bc.dirichlet.values
-        if bc.dirichlet and bc.dirichlet.values is not None
-        else np.zeros((0, 1)),
-        dtype=np.float64,
-    )
-    vm = np.asarray(bc.neumann.mask if bc.neumann else [])
-    vv = np.asarray(
-        bc.neumann.values if bc.neumann else np.zeros((0, 1)), dtype=np.float64
-    )
-    state = _solve_forward(
-        rho_values,
-        source_values,
-        pts,
-        cells,
-        dm,
-        dv,
-        vm,
-        vv,
-        inputs.k_max,
-        inputs.p_exp,
-        np.asarray(inputs.target_temperature, dtype=np.float64),
+    args = _unpack(inputs)
+    grad_rho, grad_source = mpi.run(
+        _gradients,
+        float(cotangent_vector.get("thermal_compliance", 0.0)),
+        float(cotangent_vector.get("identification_error", 0.0)),
+        *args,
+        processes=_processes(args),
     )
 
-    n_input_cells = state["n_input_cells"]
-    fenics_to_input = state["fenics_to_input"]
+    n_cells = inputs.hex_mesh.n_faces
     result = {}
-    grad_rho = (
-        np.zeros(len(np.asarray(inputs.rho)), dtype=np.float32) if want_rho else None
-    )
-    grad_source = (
-        np.zeros(len(np.asarray(inputs.source)), dtype=np.float32)
-        if want_source
-        else None
-    )
-
-    # Compliance: one adjoint sweep serves both controls — the ReducedFunctional
-    # carries [rho, source], so `.derivative()` yields d/drho and d/dsource at
-    # once. (Identification error takes its own sweep over the same tape
-    # below; each `.derivative()` calls `Tape.reset_variables()` first, so the
-    # two do not contaminate one another.)
-    cot_compliance = float(cotangent_vector.get("thermal_compliance", 0.0))
-    if cot_compliance != 0.0:
-        dC_drho, dC_dsource = _gradient_pair(
-            state["Chat"], n_input_cells, fenics_to_input
-        )
-        if want_rho:
-            grad_rho[: hm.n_faces] += (dC_drho * cot_compliance).astype(np.float32)
-        if want_source:
-            grad_source[: hm.n_faces] += (dC_dsource * cot_compliance).astype(
-                np.float32
-            )
-
-    cot_id_error = float(cotangent_vector.get("identification_error", 0.0))
-    if cot_id_error != 0.0:
-        dI_drho, dI_dsource = _gradient_pair(
-            state["Ihat"], n_input_cells, fenics_to_input
-        )
-        if want_rho:
-            grad_rho[: hm.n_faces] += (dI_drho * cot_id_error).astype(np.float32)
-        if want_source:
-            grad_source[: hm.n_faces] += (dI_dsource * cot_id_error).astype(np.float32)
-
     if want_rho:
-        result["rho"] = grad_rho
+        result["rho"] = np.zeros(len(np.asarray(inputs.rho)), dtype=np.float32)
+        result["rho"][:n_cells] = grad_rho.astype(np.float32)
     if want_source:
-        result["source"] = grad_source
-
+        result["source"] = np.zeros(len(np.asarray(inputs.source)), dtype=np.float32)
+        result["source"][:n_cells] = grad_source.astype(np.float32)
     return result
 
 

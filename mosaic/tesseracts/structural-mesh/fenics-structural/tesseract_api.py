@@ -11,6 +11,10 @@ structural compliance objective.
 CRITICAL import order: dolfin_adjoint must immediately follow dolfin so that
 it can monkey-patch solve/assemble and record operations on the adjoint tape.
 This is fixed on DOLFIN-adjoint main branch.
+
+Problems with enough degrees of freedom run on several MPI processes (see
+``_DOFS_PER_PROCESS``) through ``mosaic_shared.mpi``. Every function except
+the endpoints runs on every process.
 """
 
 import hashlib
@@ -42,6 +46,7 @@ except ImportError:
     pass
 # mosaic-intervention-end: mumps-adjoint-monkeypatch
 
+from mosaic_shared import mpi
 from mosaic_shared.problems.structural_mesh import (
     InputSchema as _CanonicalInputSchema,
 )
@@ -94,54 +99,55 @@ def _build_fenics_mesh(pts: np.ndarray, cells: np.ndarray) -> Mesh:
         cells: Hex cell connectivity, shape (n_cells, 8), int64.
 
     Returns:
-        FEniCS Mesh object.
+        FEniCS Mesh object, distributed over the processes.
     """
-    mio_mesh = meshio.Mesh(
-        points=pts.astype(np.float64),
-        cells=[("hexahedron", cells.astype(np.int64))],
-    )
-    fd, xdmf_path = tempfile.mkstemp(suffix=".xdmf")
-    os.close(fd)
-    h5_path = xdmf_path.replace(".xdmf", ".h5")
-    try:
+    # Reading is collective, so every process reads the file rank 0 wrote.
+    comm = MPI.comm_world
+    xdmf_path = None
+    if comm.rank == 0:
+        mio_mesh = meshio.Mesh(
+            points=pts.astype(np.float64),
+            cells=[("hexahedron", cells.astype(np.int64))],
+        )
+        fd, xdmf_path = tempfile.mkstemp(suffix=".xdmf")
+        os.close(fd)
         meshio.write(xdmf_path, mio_mesh, file_format="xdmf")
-        mesh = Mesh()
-        with XDMFFile(xdmf_path) as xf:
+    xdmf_path = comm.bcast(xdmf_path, root=0)
+    try:
+        mesh = Mesh(comm)
+        with XDMFFile(comm, xdmf_path) as xf:
             xf.read(mesh)
     finally:
-        for p in (xdmf_path, h5_path):
-            if os.path.exists(p):
-                os.unlink(p)
+        comm.barrier()
+        if comm.rank == 0:
+            for p in (xdmf_path, xdmf_path.replace(".xdmf", ".h5")):
+                if os.path.exists(p):
+                    os.unlink(p)
     return mesh
 
 
 def _cell_reorder_map(
-    pts: np.ndarray, input_cells: np.ndarray, fenics_mesh: Mesh
+    pts: np.ndarray, input_cells: np.ndarray, DG0: FunctionSpace
 ) -> np.ndarray:
-    """Build FEniCS-cell-index to input-cell-index permutation via centroid matching.
+    """Map each DG0 dof this process owns to its input cell, by centroid matching.
 
-    FEniCS may reorder cells when loading a mesh. This function recovers the
-    mapping so that rho_values[input_idx] can be assigned to the correct
-    FEniCS DG0 DOF, and the adjoint gradient can be mapped back.
+    FEniCS may reorder cells when loading a mesh, and numbers dofs in its own
+    order. This mapping lets rho_values[input_idx] be assigned to the right
+    DG0 dof, and the adjoint gradient be mapped back.
 
     Args:
         pts: Input mesh node coordinates, shape (n_nodes, 3).
         input_cells: Input cell connectivity, shape (n_input_cells, 8).
-        fenics_mesh: The FEniCS Mesh built from the same data.
+        DG0: The DG0 space on the FEniCS Mesh built from the same data.
 
     Returns:
-        Array of shape (n_fenics_cells,) where entry j gives the input cell
-        index that corresponds to FEniCS cell j.
+        Array of shape (n_owned_dofs,) where entry j gives the input cell
+        index of DG0 dof j.
     """
     input_centroids = pts[input_cells].mean(axis=1)  # (n_cells, 3)
-
-    n_cells_f = fenics_mesh.num_cells()
-    fenics_centroids = np.array(
-        [Cell(fenics_mesh, i).midpoint().array() for i in range(n_cells_f)]
-    )  # (n_cells_f, 3)
-
+    # A DG0 dof sits at its cell's midpoint.
     tree = cKDTree(input_centroids)
-    _, fenics_to_input = tree.query(fenics_centroids)
+    _, fenics_to_input = tree.query(DG0.tabulate_dof_coordinates())
     return fenics_to_input
 
 
@@ -207,10 +213,11 @@ def _mark_neumann_facets(mesh: Mesh, neumann_mask_vals: np.ndarray) -> MeshFunct
     facet_markers.set_all(0)
     # Build facet-to-vertex connectivity (required before iterating).
     mesh.init(mesh.topology().dim() - 1, 0)
+    input_index = mesh.topology().global_indices(0)
     for facet in facets(mesh):
         if not facet.exterior():
             continue
-        verts = facet.entities(0)  # vertex global indices
+        verts = input_index[facet.entities(0)]
         groups = [
             int(neumann_mask_vals[v]) for v in verts if v < len(neumann_mask_vals)
         ]
@@ -316,11 +323,11 @@ def _build_reduced_functional(
         above for how ``Jhat`` gets reused at every later rho.
     """
     mesh = _build_fenics_mesh(pts, cells)
-    fenics_to_input = _cell_reorder_map(pts, cells, mesh)
 
     # CG1 vector space for displacement; DG0 for piecewise-constant density.
     V = VectorFunctionSpace(mesh, "CG", 1)
     DG0 = FunctionSpace(mesh, "DG", 0)
+    fenics_to_input = _cell_reorder_map(pts, cells, DG0)
     neumann_facet_markers = _mark_neumann_facets(mesh, neumann_mask_vals)
     dirichlet_facet_markers = _mark_neumann_facets(mesh, dirichlet_mask_vals)
 
@@ -457,12 +464,12 @@ def _gradient_from_state(state: dict[str, Any]) -> np.ndarray:
     adjoint's `ReducedFunctional.derivative()` walks the blocks already
     recorded on the cached tape, using whichever value was last replayed in.
     """
-    dJ_fenics_vec = state["Jhat"].derivative().vector().get_local().copy()
-
-    # Map FEniCS DG0 DOF order to input cell order.
-    dJ_input = np.zeros(state["n_input_cells"])
-    dJ_input[state["fenics_to_input"]] = dJ_fenics_vec
-    return dJ_input
+    return mpi.gather_by_index(
+        MPI.comm_world,
+        state["fenics_to_input"],
+        state["Jhat"].derivative().vector().get_local(),
+        state["n_input_cells"],
+    )
 
 
 def _solve_forward(
@@ -493,7 +500,8 @@ def _solve_forward(
     )
     fenics_to_input = entry["fenics_to_input"]
     rho_fn = Function(entry["rho_space"])
-    rho_fn.vector()[:] = np.clip(rho_values[fenics_to_input], 0.0, 1.0)
+    rho_fn.vector().set_local(np.clip(rho_values[fenics_to_input], 0.0, 1.0))
+    rho_fn.vector().apply("insert")
 
     J = entry["Jhat"](rho_fn)
 
@@ -503,6 +511,26 @@ def _solve_forward(
         "fenics_to_input": fenics_to_input,
         "n_input_cells": len(rho_values),
     }
+
+
+def _compliance(rho_values: np.ndarray, *args: Any) -> float:
+    """Compliance at this rho."""
+    return float(_solve_forward(rho_values, *args)["J"])
+
+
+def _compliance_gradient(rho_values: np.ndarray, *args: Any) -> np.ndarray:
+    """dC/drho at this rho, in input cell order."""
+    return _gradient_from_state(_solve_forward(rho_values, *args))
+
+
+# Fewest degrees of freedom per MPI process (record: mpi-processes). Smaller
+# problems run in one process, in the server.
+_DOFS_PER_PROCESS = 10_000
+
+
+def _processes(pts: np.ndarray) -> int:
+    """MPI processes for a mesh with these nodes."""
+    return mpi.process_count(3 * len(pts), _DOFS_PER_PROCESS)
 
 
 # ---------------------------------------------------------------------------
@@ -538,20 +566,11 @@ def apply(inputs: InputSchema) -> OutputSchema:
         bc.neumann.values if bc.neumann else np.zeros((0, 3)), dtype=np.float64
     )
 
-    state = _solve_forward(
-        rho_values,
-        pts,
-        cells,
-        dm,
-        dv,
-        nm,
-        nv,
-        inputs.E_max,
-        inputs.nu,
-        inputs.xmin,
-        inputs.penal,
+    args = (pts, cells, dm, dv, nm, nv, inputs.E_max, inputs.nu, inputs.xmin)
+    J = mpi.run(
+        _compliance, rho_values, *args, inputs.penal, processes=_processes(pts)
     )
-    return OutputSchema(compliance=np.float32(float(state["J"])))
+    return OutputSchema(compliance=np.float32(J))
 
 
 def vector_jacobian_product(
@@ -606,21 +625,14 @@ def vector_jacobian_product(
     nv = np.asarray(
         bc.neumann.values if bc.neumann else np.zeros((0, 3)), dtype=np.float64
     )
-    state = _solve_forward(
+    args = (pts, cells, dm, dv, nm, nv, inputs.E_max, inputs.nu, inputs.xmin)
+    dJ_drho = mpi.run(
+        _compliance_gradient,
         rho_values,
-        pts,
-        cells,
-        dm,
-        dv,
-        nm,
-        nv,
-        inputs.E_max,
-        inputs.nu,
-        inputs.xmin,
+        *args,
         inputs.penal,
+        processes=_processes(pts),
     )
-
-    dJ_drho = _gradient_from_state(state)
     grad_rho[: hm.n_faces] = (cot_c * dJ_drho).astype(np.float32)
     return {"rho": grad_rho}
 
