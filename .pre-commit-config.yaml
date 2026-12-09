@@ -85,6 +85,15 @@ repos:
           '
         additional_dependencies: [uv==0.11.21, --isolated]
 
+      # Copy mosaic/mosaic_shared into every solver directory. Runs after ruff,
+      # so the copies match the fixed source.
+      - id: vendor-mosaic-shared
+        name: vendor-mosaic-shared
+        files: ^(mosaic/mosaic_shared|mosaic/tesseracts|tests/dummy_tesseracts)/
+        pass_filenames: false
+        language: python
+        entry: python .github/scripts/vendor-mosaic-shared.py
+
   - repo: https://github.com/pasteurlabs/mirrors-prettier
     rev: v3.7.4 # Use the latest version
     hooks:

@@ -1,0 +1,4 @@
+# Vendored copies of mosaic/mosaic_shared, kept in sync by
+# .github/scripts/vendor-mosaic-shared.py.
+mosaic/tesseracts/*/*/mosaic_shared/** linguist-generated=true
+tests/dummy_tesseracts/*/mosaic_shared/** linguist-generated=true

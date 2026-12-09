@@ -15,23 +15,22 @@ uv sync --extra dev
 uv run pre-commit install
 ```
 
-With pip, install the shared schema package first, since `mosaic-shared` is not on PyPI:
+With pip:
 
 ```bash
 python -m venv .venv
 . .venv/bin/activate
-pip install -e mosaic/mosaic_shared
 pip install -e ".[dev]"
 pre-commit install
 ```
 
-The hooks run on every commit. They lint and format Python with ruff, format JSON, YAML, Markdown and TOML with prettier, and run a few file checks. Run the tests with `uv run pytest` (or `pytest` in the pip environment).
+The hooks run on every commit. They lint and format Python with ruff, format JSON, YAML, Markdown and TOML with prettier, copy the canonical schemas into every solver directory (see [Add a solver](add-solver.qmd#subclass-the-canonical-schemas)), and run a few file checks. Run the tests with `uv run pytest` (or `pytest` in the pip environment).
 
 ## Contribution paths {#contribution-paths}
 
 ### Add a solver
 
-A solver wraps one library as a Tesseract for an existing domain. It lives in its own directory under `mosaic/tesseracts/<domain>/`, implements the domain's canonical schema, and describes itself in the `metadata.mosaic` block of its `tesseract_config.yaml`, including the intervention record. [Add a solver](add-solver.qmd) walks through every step, from the directory layout to the first benchmark run.
+A solver wraps one library as a Tesseract for an existing domain. It lives in its own directory under `mosaic/tesseracts/<domain>/`, implements the domain's canonical schema, and describes itself in its `mosaic.yaml`, including the intervention record. [Add a solver](add-solver.qmd) walks through every step, from the directory layout to the first benchmark run.
 
 ### Add a problem
 
@@ -47,7 +46,7 @@ You can change a solver's behavior in three places:
 - **Input overrides** in the problem package (`mosaic/benchmarks/problems/<package>/config.py`, via `_SOLVERS["<solver>"].input_overrides`), which set solver-specific values for input fields, such as `inner_steps` for JAX-CFD on `ns-3d-grid`.
 - **Schema defaults** in the solver's `InputSchema` subclass in `tesseract_api.py`.
 
-Record each change in the `interventions` list under `metadata.mosaic`. Set `tuned: true` when you picked a value by measuring alternatives, such as a tolerance, linear solver, preconditioner or device, and link the measurement under `evidence`. If a change makes the solver run a substitute for the prescribed setup, record it under `deviations` instead. [The intervention record](add-solver.qmd#the-intervention-record) points to the format, and the test suite checks each record.
+Record each change in the `interventions` list of the solver's `mosaic.yaml`. Set `tuned: true` when you picked a value by measuring alternatives, such as a tolerance, linear solver, preconditioner or device, and link the measurement under `evidence`. If a change makes the solver run a substitute for the prescribed setup, record it under `deviations` instead. [The intervention record](add-solver.qmd#the-intervention-record) points to the format, and the test suite checks each record.
 
 Before you ask for CI time, check that the solver still runs with a quick forward pass at reduced problem size:
 
@@ -55,7 +54,7 @@ Before you ask for CI time, check that the solver still runs with a quick forwar
 mosaic run -p <problem> --suites forward -s "<Display Name>" --debug
 ```
 
-`-s` takes the solver's display name (`metadata.mosaic.name`), matched case-insensitively. CI then runs the full comparison. Once a maintainer applies the `benchmark:solver` label, it re-runs the changed solver, and [the PR benchmark comment](#the-pr-benchmark-comment) shows how its results moved against the `main` baseline. Reviewers look for improvements without regressions on the other setups the solver runs, and for an intervention record that matches the change.
+`-s` takes the solver's display name (`name` in its `mosaic.yaml`), matched case-insensitively. CI then runs the full comparison. Once a maintainer applies the `benchmark:solver` label, it re-runs the changed solver, and [the PR benchmark comment](#the-pr-benchmark-comment) shows how its results moved against the `main` baseline. Reviewers look for improvements without regressions on the other setups the solver runs, and for an intervention record that matches the change.
 
 ### Change the harness
 

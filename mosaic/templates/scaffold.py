@@ -319,7 +319,7 @@ def scaffold_domain(
         f"    base = {{{tpl.ic_key!r}: ic}}\n"
         f"    return {{**base, **spec.input_overrides}}\n\n\n"
         f"# ── Solver discovery ─────────────────────────────────────────────────\n"
-        f"# tesseract_config.yaml files under mosaic/tesseracts/{domain_name}/<solver>/\n"
+        f"# mosaic.yaml files under mosaic/tesseracts/{domain_name}/<solver>/\n"
         f"# are the source of truth; plot styling is applied to each spec.\n"
         f"_SOLVERS: dict[str, SolverSpec] = discover_solvers(_TESSERACT_SLUG)\n"
         f"apply_styles(_SOLVERS)\n"
