@@ -1,7 +1,7 @@
 name: dealii_structural_mesh
 version: "0.1.0"
 description: >
-  deal.II Q1 trilinear hexahedral FEM linear-elasticity solver via C++ subprocess (UMFPACK
+  deal.II Q1 trilinear hexahedral FEM linear-elasticity solver via C++ subprocess (MUMPS
   direct). Forward-only — reference implementation for cross-framework validation.
 build_config:
   base_image: "dealii/dealii:v9.7.1-jammy"

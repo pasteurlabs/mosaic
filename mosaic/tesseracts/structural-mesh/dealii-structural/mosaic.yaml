@@ -3,7 +3,7 @@ backend: cpp
 family: fem
 scheme: "FEM Q1 linear elasticity (SIMP, forward-only)"
 discretization: FE
-numerics: "Direct (UMFPACK)"
+numerics: "Direct (MUMPS)"
 ad_strategy: null
 differentiable: false
 uses_gpu: false
@@ -13,21 +13,62 @@ doc_url: "https://www.dealii.org/"
 # library is designed for. Format: mosaic/benchmarks/core/interventions.py.
 abstraction: framework
 interventions:
-  - id: umfpack-direct-solve
-    title: Solves the system directly with UMFPACK
+  - id: mumps-direct-solve
+    title: Solves the system directly with MUMPS
     level: L0
     necessity: choice
     tuned: true
     what: >
-      Solves the assembled system with deal.II's SparseDirectUMFPACK
-      instead of the CG with SSOR preconditioning of the step-8 tutorial
-      the assembly follows.
+      Solves the assembled system with MUMPS through deal.II's PETSc
+      wrappers (PETScWrappers::SparseDirectMUMPS) instead of the CG with
+      SSOR preconditioning of the step-8 tutorial the assembly follows.
     why:
       structural:
         consequences: [too-slow]
         symptom: >
           With the tutorial's SSOR-preconditioned CG the solver runs 1.7
           times slower at nx = 128, with the same compliance.
-        evidence: "#271, notes."
+        notes: >
+          The SSOR comparison was made against UMFPACK, the serial direct
+          solver used before MUMPS. CG with hypre BoomerAMG
+          (PETScWrappers::PreconditionBoomerAMG, relative tolerance 1e-6)
+          took 35 s at nx = 128 on one process against 1.8 s with MUMPS,
+          and 22 s against 1.2 s on two. MUMPS and UMFPACK give the same
+          compliance to 1e-13.
+        evidence: >
+          #271, notes. BoomerAMG comparison on an Apple M1 Pro under
+          Docker, 2026-12-09, not yet published.
+    provenance: mosaic-team
+  - id: mpi-processes
+    title: Runs larger meshes on several MPI processes
+    level: L0
+    necessity: choice
+    what: >
+      Meshes with at least 20,000 degrees of freedom are solved on several
+      MPI processes, one per 10,000 degrees of freedom and at most one per
+      physical core (or MOSAIC_CPU_BUDGET if set). The mesh is a
+      parallel::shared::Triangulation, so every process holds all cells
+      and assembles the ones it owns, and MUMPS solves the distributed
+      system. The processes start on the first such call and are kept for
+      later ones. Smaller meshes are solved by one process.
+    why:
+      structural:
+        consequences: [too-slow]
+        symptom: >
+          On one process, apply on the 128x2x64 mesh takes 2.3 s against
+          1.3 s on four and 1.1 s on eight.
+        notes: >
+          The floor of 10,000 degrees of freedom per process is the one
+          the FEniCSx record uses and was not tuned. Two processes took
+          between 16% less and 11% more time than one, and four or more
+          were faster on every mesh from 11,025 degrees of freedom
+          (48x2x24) up.
+          Compliance matched one process to 1e-12 and the earlier UMFPACK
+          solver to 1e-13.
+        evidence: >
+          Medians of 3 warm apply calls at 1, 2, 4 and 8 processes, on
+          32x2x16 to 128x2x64, on an Apple M1 Pro (8 performance and 2
+          efficiency cores) under Docker, shared with other jobs,
+          2026-12-09; not yet published.
     provenance: mosaic-team
 deviations: []
