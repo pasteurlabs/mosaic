@@ -9,52 +9,6 @@ build_config:
   # Reuse Firedrake (and its deps) pre-installed in the vendor base image via
   # --system-site-packages, instead of manually copying its editable-install
   # .pth/finder files into the tesseract venv (which broke on every version bump).
-  # mosaic_shared, meshio and scipy are installed from tesseract_requirements.txt,
-  # so no package_data copy or custom pip step is needed.
   inherit_base_image_packages: true
-
-metadata:
-  mosaic:
-    name: "Firedrake"
-    backend: firedrake
-    family: fem
-    scheme: "FEM P1 heat conduction (SIMP, firedrake-adjoint)"
-    discretization: FE
-    numerics: "Direct (MUMPS)"
-    ad_strategy: adjoint
-    differentiable: true
-    uses_gpu: false
-    internal_dtype: float64
-    doc_url: "https://www.firedrakeproject.org/"
-    # What it took to run Firedrake here, beyond expressing the setup in UFL.
-    # Format: mosaic/benchmarks/core/interventions.py.
-    abstraction: framework
-    interventions:
-      - id: nodal-misfit-seed
-        title: Seeds the nodal misfit gradient by hand
-        level: L2
-        necessity: unknown
-        what: >
-          Seeds the identification-error gradient with a hand-built cofunction
-          at the nodes that have a target value, because the error is a nodal
-          sum rather than an integral.
-        why:
-          heat:
-            consequences: [incorrect-gradient]
-            symptom: >
-              An earlier integral approximation gave gradients that did not
-              match the reported value. It is not known whether the hand-built
-              seed is needed.
-            notes: >
-              The cofunction is dI/dT = 2 (T - T_target) and seeds the
-              derivative of the temperature functional. The approximation was
-              an L2 integral rescaled by the node count. gradient/source_fd_check
-              went from 4.58e-02 to 3.52e-05 with the nodal seed, and the rho
-              gradient was 9% off central differences, with a
-              conductivity_recovery_bfgs final/initial ratio of 0.00313 against
-              0.00020. Whether a vertex quadrature rule would let the nodal sum
-              be written in UFL, which Firedrake's custom quadrature may allow,
-              was not checked.
-            evidence: "#162; #167, summary; #184; current form from #229."
-        provenance: contributor
-    deviations: []
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]

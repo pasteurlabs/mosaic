@@ -10,19 +10,19 @@ You need a development install of Mosaic (see [Setup](contributing.qmd#setup)) a
 
 ## 1. Create the solver directory
 
-Each solver lives in its own directory, `mosaic/tesseracts/<domain>/<solver>/`, with three files: `tesseract_config.yaml`, `tesseract_api.py` and `tesseract_requirements.txt`. There is no registration step in Python, since the harness picks up every subdirectory whose `tesseract_config.yaml` has a `metadata.mosaic` block. The directory name, with hyphens replaced by underscores, becomes the solver key that exclusions, input overrides and plot styles refer to.
+Each solver lives in its own directory, `mosaic/tesseracts/<domain>/<solver>/`, with four files: `tesseract_config.yaml`, `tesseract_api.py` and `tesseract_requirements.txt` make up the Tesseract, and `mosaic.yaml` describes it to the benchmark. The directory also holds a copy of the canonical schemas in `mosaic_shared/` (see [Subclass the canonical schemas](#subclass-the-canonical-schemas)). There is no registration step in Python, since the harness picks up every subdirectory that has a `mosaic.yaml`. The directory name, with hyphens replaced by underscores, becomes the solver key that exclusions, input overrides and plot styles refer to.
 
-## 2. Describe the solver in `tesseract_config.yaml`
+## 2. Describe the solver in `tesseract_config.yaml` and `mosaic.yaml`
 
-The top-level keys belong to tesseract-core and are documented in [Configuration (tesseract_config.yaml)](https://docs.pasteurlabs.ai/projects/tesseract-core/latest/content/api/config.html). By convention, `name`, which becomes the image name, follows the pattern `<solver>_<domain>` with underscores. The top-level `description` doubles as the solver's summary in the [solver reference](solvers.qmd), so keep it to one or two sentences on the method and how gradients are computed.
+The keys of `tesseract_config.yaml` belong to tesseract-core and are documented in [Configuration (tesseract_config.yaml)](https://docs.pasteurlabs.ai/projects/tesseract-core/latest/content/api/config.html). `name`, which becomes the image name, follows the pattern `<solver>_<domain>` with underscores, without repeating a domain word that the solver directory ends with: `structural-mesh/fenics-structural` builds `fenics_structural_mesh`. CI checks the pattern. The top-level `description` doubles as the solver's summary in the [solver reference](solvers.qmd), so keep it to one or two sentences on the method and how gradients are computed.
 
-Mosaic reads its own keys from the `metadata.mosaic` block, which tesseract-core ignores. The docstring of `discover_solvers` in [`mosaic/benchmarks/core/config.py`](https://github.com/pasteurlabs/mosaic/blob/main/mosaic/benchmarks/core/config.py) lists them all. Discovery only needs `name`, the display name that `mosaic run -s` selects, but CI also requires `backend` and `mosaic validate-domain` requires `scheme`, so set all three. `differentiable` says whether the solver implements `vector_jacobian_product`.
+Mosaic reads its own keys from `mosaic.yaml`, which tesseract-core doesn't use, so a copy of the solver directory builds without it. The docstring of `discover_solvers` in [`mosaic/benchmarks/core/config.py`](https://github.com/pasteurlabs/mosaic/blob/main/mosaic/benchmarks/core/config.py) lists them all. Discovery only needs `name`, the display name that `mosaic run -s` selects, but CI also requires `backend` and `mosaic validate-domain` requires `scheme`, so set all three. `differentiable` says whether the solver implements `vector_jacobian_product`.
 
 []{#gpu-memory-settings} **GPU memory settings.** A JAX solver sets `XLA_PYTHON_CLIENT_PREALLOCATE: "false"` and `XLA_PYTHON_CLIENT_MEM_FRACTION: "0.95"` under `env` unless it declares `uses_gpu: false`, and CI rejects one that doesn't. By default, XLA reserves most of the device at startup, so the measured peak memory would show that reservation instead of what the solver uses. The settings are the same for every JAX solver and are not interventions.
 
 ## 3. Record the interventions {#the-intervention-record}
 
-Almost any solver passes a benchmark if someone works around its problems hard enough, so the effort it took is part of the result. Every solver records it in its `metadata.mosaic` block, and the tests fail for a solver without a record. The record has three keys:
+Almost any solver passes a benchmark if someone works around its problems hard enough, so the effort it took is part of the result. Every solver records it in its `mosaic.yaml`, and the tests fail for a solver without a record. The record has three keys:
 
 - `abstraction` sets what counts as ordinary use of the library, which is running a program as documented (`application`), expressing the setup through the library's API (`framework`), or building on its primitives (`kernel-toolkit`).
 - `interventions` lists everything beyond that ordinary use, each with a level from L0 to L3, whether it is needed, and for each setup what a user who skipped it would see.
@@ -50,6 +50,8 @@ The structure of this file comes from tesseract-core, whose [endpoint reference]
 
 Each domain defines a canonical `InputSchema` and `OutputSchema` in `mosaic/mosaic_shared/problems/<domain>/schemas.py`, with the domain name in underscores. Every solver of the domain subclasses them, so that all solvers read and write the same fields, and may add solver-specific inputs with defaults. The canonical fields carry no gradient annotations. A differentiable solver wraps the fields it differentiates with `make_differentiable(base, [...])` from `mosaic_shared.schema_types`, as the docstring of each canonical schema module shows.
 
+Solvers import the schemas from their own copy of the package, in the `mosaic_shared/` directory next to `tesseract_api.py`, so that a solver directory builds and runs on its own, also outside this repository. Edit the schemas in `mosaic/mosaic_shared/` only. The `vendor-mosaic-shared` pre-commit hook writes the copies and CI fails if one is out of date. For a new solver, run `pre-commit run vendor-mosaic-shared --all-files` once to create its copy.
+
 A canonical schema usually describes more than any single solver implements. The `navier-stokes-grid` schema, for instance, also covers 3D boxes, channel flow around an obstacle and a body force. A solver must raise an error on any input it doesn't support instead of quietly solving a different problem, typically in a Pydantic `model_validator` on its `InputSchema`. For `navier-stokes-grid`, `mosaic_shared.problems.navier_stokes_grid.channel` has helpers that reject unsupported boundary conditions. Experiments the solver can't run also need [exclusions](#exclusions-and-overrides).
 
 ### Endpoints
@@ -62,7 +64,13 @@ A differentiable solver (`differentiable: true`) also implements `vector_jacobia
 
 ## 5. List the dependencies
 
-`tesseract_requirements.txt` is a pip requirements file that tesseract-core installs when it builds the image. Its last line is `../../../mosaic_shared`, the relative path from the solver directory to the shared schema package, which makes the canonical schemas importable inside the container.
+`tesseract_requirements.txt` is a pip requirements file that tesseract-core installs when it builds the image. The canonical schemas are not listed there. Instead, every solver copies its `mosaic_shared/` into the image next to `tesseract_api.py`, with this entry in `tesseract_config.yaml`:
+
+```yaml
+build_config:
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
+```
 
 Runtimes that pip can't install go into `custom_build_steps` in `tesseract_config.yaml`. Several existing solvers do this, for example `ins-jl` for Julia and `openfoam` for OpenFOAM, and the [pasteurlabs/tesseracts](https://github.com/pasteurlabs/tesseracts) repository collects more patterns.
 
@@ -83,7 +91,7 @@ mosaic status -p <problem> -f
 
 `-f` lists the reason for every failed cell, and [How to read the results](results/index.qmd#how-to-read-the-results) explains the states. A domain can back several problems, such as `navier-stokes-grid`, whose solvers run in both `ns-grid` and `ns-3d-grid`, so run every problem of the domain. [Choosing what runs](getting-started.qmd#choosing-what-runs) describes the other selection options.
 
-If the solver doesn't show up, check that its `tesseract_config.yaml` parses, that it has a `metadata.mosaic` block with a `name`, and that its directory sits directly under the domain directory.
+If the solver doesn't show up, check that its `mosaic.yaml` parses and has a `name`, and that its directory sits directly under the domain directory.
 
 ## 7. Declare exclusions and overrides {#exclusions-and-overrides}
 

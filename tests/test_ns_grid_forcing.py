@@ -35,7 +35,7 @@ _SOLVERS = {
     "phiflow": ("phiflow_navier_stokes_grid:latest", {}),
     "warp-ns": ("warp_ns_navier_stokes_grid:latest", {}),
     "xlb": ("xlb_navier_stokes_grid:latest", {}),
-    "ins-jl": ("ins_navier_stokes_grid:latest", {}),
+    "ins-jl": ("ins_jl_navier_stokes_grid:latest", {}),
     "pict": ("pict_navier_stokes_grid:latest", {}),
     "exponax": ("exponax_navier_stokes_grid:latest", {}),
 }

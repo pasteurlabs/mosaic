@@ -8,11 +8,11 @@ from __future__ import annotations
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from mosaic_shared.problems.navier_stokes_grid import InputSchema
-from mosaic_shared.problems.navier_stokes_grid.channel import solid_cells
 
 from mosaic.benchmarks.core.status import ANOMALY, OK, Cell, _refine_for_suite
 from mosaic.benchmarks.problems.navier_stokes_grid import cylinder
+from mosaic.mosaic_shared.problems.navier_stokes_grid import InputSchema
+from mosaic.mosaic_shared.problems.navier_stokes_grid.channel import solid_cells
 
 # ── Geometry and inputs ──────────────────────────────────────────────────────
 
