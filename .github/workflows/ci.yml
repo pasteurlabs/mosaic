@@ -80,7 +80,18 @@ jobs:
           uv run --no-sync python -c "from mpi4py import MPI; print(MPI.Get_library_version())"
 
       - name: Run tests
-        run: uv run --no-sync pytest tests/test_mpi_pool.py
+        run: |
+          uv run --no-sync pytest tests/test_mpi_pool.py \
+            --cov=mosaic \
+            --cov-branch \
+            --cov-report=xml:coverage.xml
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v6.0.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          fail_ci_if_error: false
 
   validate-tesseracts:
     name: Validate tesseract configs
