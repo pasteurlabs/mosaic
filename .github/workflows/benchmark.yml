@@ -226,6 +226,9 @@ jobs:
       # fails at startup). The PR path never pushes — the push steps are gated
       # to non-workflow_call — so this scope simply goes unused on PRs.
       packages: write
+      # Likewise for its discover job's `pull-requests: read`, which only runs
+      # on pushes to main and dispatches.
+      pull-requests: read
     secrets: inherit
 
   # ── Run benchmarks (ics + solver suites) ───────────────────────────────

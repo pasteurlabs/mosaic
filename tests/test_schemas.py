@@ -7,23 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-# The schema modules import from ``mosaic_shared.schema_types`` and
-# ``tesseract_core.runtime`` which are only available when these packages are
-# installed (e.g. inside a tesseract runtime or a full dev environment).
-_missing_runtime_deps = False
-try:
-    import mosaic_shared.schema_types  # noqa: F401
-    import tesseract_core.runtime  # noqa: F401
-except ModuleNotFoundError:
-    _missing_runtime_deps = True
 
-needs_runtime = pytest.mark.skipif(
-    _missing_runtime_deps,
-    reason="mosaic_shared / tesseract_core not installed as top-level packages",
-)
-
-
-@needs_runtime
 @pytest.mark.parametrize(
     "module",
     [
@@ -46,7 +30,6 @@ def test_domain_schemas_define_input_and_output(module):
         assert cls.model_fields, f"{module}.{name} has no fields"
 
 
-@needs_runtime
 def test_ns_grid_input_declares_canonical_fields():
     """Catches a regression where the NS grid InputSchema loses its standard
     fields. The full canonical set was once silently emptied by a refactor.
@@ -83,22 +66,22 @@ def _channel_inputs(**overrides):
     return {**inputs, **overrides}
 
 
-@needs_runtime
 def test_ns_grid_scalar_extent_is_a_square():
     """A scalar extent is a square."""
     import numpy as np
-    from mosaic_shared.problems.navier_stokes_grid import InputSchema
+
+    from mosaic.mosaic_shared.problems.navier_stokes_grid import InputSchema
 
     s = InputSchema(v0=np.zeros((16, 16, 1, 2), dtype=np.float32), domain_extent=1.0)
     assert s.extent == (1.0, 1.0)
     assert s.dx == 1.0 / 16
 
 
-@needs_runtime
 def test_ns_grid_periodic_box_rejects_extent_list():
     import numpy as np
-    from mosaic_shared.problems.navier_stokes_grid import InputSchema
     from pydantic import ValidationError
+
+    from mosaic.mosaic_shared.problems.navier_stokes_grid import InputSchema
 
     with pytest.raises(ValidationError, match="scalar domain_extent"):
         InputSchema(
@@ -106,16 +89,14 @@ def test_ns_grid_periodic_box_rejects_extent_list():
         )
 
 
-@needs_runtime
 def test_ns_grid_rectangular_channel_validates():
-    from mosaic_shared.problems.navier_stokes_grid import InputSchema
+    from mosaic.mosaic_shared.problems.navier_stokes_grid import InputSchema
 
     s = InputSchema(**_channel_inputs())
     assert s.extent == (2.2, 0.41)
     assert s.dx == 0.01
 
 
-@needs_runtime
 @pytest.mark.parametrize(
     ("overrides", "match"),
     [
@@ -129,28 +110,29 @@ def test_ns_grid_rectangular_channel_validates():
     ],
 )
 def test_ns_grid_schema_rejects_inconsistent_inputs(overrides, match):
-    from mosaic_shared.problems.navier_stokes_grid import InputSchema
     from pydantic import ValidationError
+
+    from mosaic.mosaic_shared.problems.navier_stokes_grid import InputSchema
 
     with pytest.raises(ValidationError, match=match):
         InputSchema(**_channel_inputs(**overrides))
 
 
-@needs_runtime
 def test_ns_grid_inflow_profile_must_match_the_grid():
     import numpy as np
-    from mosaic_shared.problems.navier_stokes_grid import InputSchema
     from pydantic import ValidationError
+
+    from mosaic.mosaic_shared.problems.navier_stokes_grid import InputSchema
 
     with pytest.raises(ValidationError, match=r"\(41,\)"):
         InputSchema(**_channel_inputs(inflow_profile=np.ones(40, dtype=np.float32)))
 
 
-@needs_runtime
 def test_ns_grid_channel_check_accepts_the_two_benchmark_setups():
     import numpy as np
-    from mosaic_shared.problems.navier_stokes_grid import InputSchema
-    from mosaic_shared.problems.navier_stokes_grid.channel import (
+
+    from mosaic.mosaic_shared.problems.navier_stokes_grid import InputSchema
+    from mosaic.mosaic_shared.problems.navier_stokes_grid.channel import (
         check_periodic,
         check_periodic_or_channel,
     )
@@ -161,7 +143,6 @@ def test_ns_grid_channel_check_accepts_the_two_benchmark_setups():
     check_periodic_or_channel(InputSchema(**_channel_inputs()), "solver")
 
 
-@needs_runtime
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -171,8 +152,8 @@ def test_ns_grid_channel_check_accepts_the_two_benchmark_setups():
     ],
 )
 def test_ns_grid_channel_check_rejects_other_channels(overrides):
-    from mosaic_shared.problems.navier_stokes_grid import InputSchema
-    from mosaic_shared.problems.navier_stokes_grid.channel import (
+    from mosaic.mosaic_shared.problems.navier_stokes_grid import InputSchema
+    from mosaic.mosaic_shared.problems.navier_stokes_grid.channel import (
         check_periodic_or_channel,
     )
 
@@ -181,11 +162,11 @@ def test_ns_grid_channel_check_rejects_other_channels(overrides):
         check_periodic_or_channel(inputs, "solver")
 
 
-@needs_runtime
 def test_ns_grid_periodic_checks_reject_an_obstacle_in_a_periodic_box():
     import numpy as np
-    from mosaic_shared.problems.navier_stokes_grid import InputSchema
-    from mosaic_shared.problems.navier_stokes_grid.channel import (
+
+    from mosaic.mosaic_shared.problems.navier_stokes_grid import InputSchema
+    from mosaic.mosaic_shared.problems.navier_stokes_grid.channel import (
         check_periodic,
         check_periodic_or_channel,
     )
@@ -202,10 +183,10 @@ def test_ns_grid_periodic_checks_reject_an_obstacle_in_a_periodic_box():
         check_periodic(InputSchema(**_channel_inputs()), "solver")
 
 
-@needs_runtime
 def test_ns_grid_solid_cells_are_the_cells_centered_inside_the_cylinder():
     import numpy as np
-    from mosaic_shared.problems.navier_stokes_grid.channel import solid_cells
+
+    from mosaic.mosaic_shared.problems.navier_stokes_grid.channel import solid_cells
 
     # Cell centers at 0.5, 1.5, 2.5, 3.5; the four around (2, 2) lie at
     # distance sqrt(0.5) < 1, the next ring at sqrt(2.5) > 1.
@@ -231,7 +212,6 @@ def _forcing_case(case):
     return {"v0": v0, "forcing": np.zeros((8, 8, 1, 2), dtype=np.float32)}
 
 
-@needs_runtime
 @pytest.mark.parametrize(
     "case, match",
     [
@@ -242,17 +222,18 @@ def _forcing_case(case):
     ],
 )
 def test_ns_grid_forcing_is_a_2d_periodic_input(case, match):
-    from mosaic_shared.problems.navier_stokes_grid import InputSchema
     from pydantic import ValidationError
+
+    from mosaic.mosaic_shared.problems.navier_stokes_grid import InputSchema
 
     with pytest.raises(ValidationError, match=match):
         InputSchema(**_forcing_case(case))
 
 
-@needs_runtime
 def test_ns_grid_forcing_and_drag_are_accepted_on_a_periodic_box():
     import numpy as np
-    from mosaic_shared.problems.navier_stokes_grid import InputSchema
+
+    from mosaic.mosaic_shared.problems.navier_stokes_grid import InputSchema
 
     v0 = np.zeros((16, 16, 1, 2), dtype=np.float32)
     inputs = InputSchema(
@@ -262,7 +243,6 @@ def test_ns_grid_forcing_and_drag_are_accepted_on_a_periodic_box():
     assert InputSchema(v0=v0).forcing is None
 
 
-@needs_runtime
 @pytest.mark.parametrize(
     "overrides, match",
     [
@@ -276,8 +256,9 @@ def test_ns_grid_snapshots_need_a_2d_periodic_box_and_a_divisor_of_steps(
     overrides, match
 ):
     import numpy as np
-    from mosaic_shared.problems.navier_stokes_grid import InputSchema
     from pydantic import ValidationError
+
+    from mosaic.mosaic_shared.problems.navier_stokes_grid import InputSchema
 
     v0 = overrides.pop("v0", None)
     if v0 == "channel":

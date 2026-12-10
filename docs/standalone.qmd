@@ -2,27 +2,37 @@
 title: Use a solver in your code
 ---
 
-Every Mosaic solver is a [Tesseract](https://github.com/pasteurlabs/tesseract-core) that you can call from your own JAX or PyTorch code, without the benchmark harness. This page shows how to install what you need, load a solver, differentiate through it, and set up mesh solvers and GPUs.
+Every Mosaic solver is a [Tesseract](https://github.com/pasteurlabs/tesseract-core) that you can call from your own JAX or PyTorch code, without the benchmark harness. This page shows how to install what you need, load a solver, differentiate through it, adapt a copy of it, and set up mesh solvers and GPUs.
 
 ## Setup
 
-The canonical schemas and input helpers live in `mosaic_shared`, which is not on PyPI yet, so install it from a clone of the repository. For automatic differentiation, add [tesseract-jax](https://github.com/pasteurlabs/tesseract-jax) or [tesseract-torch](https://github.com/pasteurlabs/tesseract-torch), both of which need Python 3.12 or later:
+Install Mosaic from a clone of the repository. Its `mosaic.mosaic_shared` package holds the canonical schemas and the input helpers used below. For automatic differentiation, add [tesseract-jax](https://github.com/pasteurlabs/tesseract-jax) or [tesseract-torch](https://github.com/pasteurlabs/tesseract-torch), both of which need Python 3.12 or later:
 
 ```bash
 git clone https://github.com/pasteurlabs/mosaic && cd mosaic
-pip install -e mosaic/mosaic_shared   # schemas and helpers (pydantic and tesseract-core only)
-pip install tesseract-jax             # or: pip install tesseract-torch
+pip install -e .              # Mosaic, including the schemas and input helpers
+pip install tesseract-jax     # or: pip install tesseract-torch
 ```
 
-There are two ways to load a solver.
+There are three ways to load a solver.
 
-**From a built image.** This works for every solver, whatever language it is written in, and pins all of its dependencies. [`tesseract build`](https://docs.pasteurlabs.ai/projects/tesseract-core/latest/content/api/tesseract-cli.html#tesseract-build) builds the image once. The image is named after the `name` field in the solver's `tesseract_config.yaml` and tagged `latest`:
+**From a published image.** CI publishes the image of every solver on GitHub's container registry, built for x86-64 Linux. On other machines, such as Macs with Apple silicon, build the image yourself, since solvers can fail under emulation. `get_solver_image` takes a solver's `<domain>/<solver>` path, which `list_solvers` lists, pulls the image unless you already have it and returns its reference. The image is tagged with your Mosaic release, or `latest`, the image of the newest `main` commit, for a development install. [`Tesseract.from_image`](https://docs.pasteurlabs.ai/projects/tesseract-core/latest/content/api/tesseract-api.html#tesseract_core.Tesseract.from_image) starts the container, and stops it when the `with` block ends:
+
+```python
+from mosaic import get_solver_image
+from tesseract_core import Tesseract
+
+with Tesseract.from_image(get_solver_image("navier-stokes-grid/exponax")) as t:
+    ...
+```
+
+**From an image you build.** This works for every solver, including one you changed, whatever language it is written in, and pins all of its dependencies. [`tesseract build`](https://docs.pasteurlabs.ai/projects/tesseract-core/latest/content/api/tesseract-cli.html#tesseract-build) builds the image once. The image is named after the `name` field in the solver's `tesseract_config.yaml` and tagged `latest`:
 
 ```bash
 tesseract build mosaic/tesseracts/navier-stokes-grid/exponax
 ```
 
-[`Tesseract.from_image`](https://docs.pasteurlabs.ai/projects/tesseract-core/latest/content/api/tesseract-api.html#tesseract_core.Tesseract.from_image) then starts the container, and stops it when the `with` block ends:
+`Tesseract.from_image` then starts it:
 
 ```python
 from tesseract_core import Tesseract
@@ -58,7 +68,7 @@ import jax
 import jax.numpy as jnp
 from tesseract_core import Tesseract
 from tesseract_jax import apply_tesseract
-from mosaic_shared.problems.navier_stokes_grid.schemas import make_vortex_ic
+from mosaic.mosaic_shared.problems.navier_stokes_grid import make_vortex_ic
 
 ic = make_vortex_ic(N=64, seed=42)
 inputs = {"v0": ic, "viscosity": jnp.array([0.01]), "steps": 50}
@@ -79,7 +89,7 @@ With tesseract-torch, the solver joins PyTorch's autograd graph, and `.backward(
 import torch
 from tesseract_core import Tesseract
 from tesseract_torch import apply_tesseract
-from mosaic_shared.problems.navier_stokes_grid.schemas import make_vortex_ic
+from mosaic.mosaic_shared.problems.navier_stokes_grid import make_vortex_ic
 
 v0 = torch.tensor(make_vortex_ic(N=64, seed=42), requires_grad=True)
 inputs = {"v0": v0, "viscosity": torch.tensor([0.01]), "steps": 50}
@@ -93,6 +103,19 @@ grad_v0 = v0.grad
 
 tesseract-torch supports PyTorch's standard autograd API but not the `torch.func` transforms. See its [documentation](https://docs.pasteurlabs.ai/projects/tesseract-torch/latest/) for details.
 
+## Adapt a copy of a solver {#adapt-a-solver}
+
+Each solver directory under `mosaic/tesseracts/<domain>/<solver>/` is self-contained, so you can copy it out of the repository and change it:
+
+```bash
+cp -r mosaic/tesseracts/navier-stokes-grid/exponax ~/my-solver
+tesseract build ~/my-solver
+```
+
+The directory holds the solver's code in `tesseract_api.py`, its build settings and dependencies in `tesseract_config.yaml` and `tesseract_requirements.txt`, and its own copy of the canonical schemas in `mosaic_shared/`. `mosaic.yaml` describes the solver to the benchmark and isn't needed outside it. `package_data` in `tesseract_config.yaml` adds that copy to the image, and `Tesseract.from_tesseract_api` finds it next to `tesseract_api.py`, so the copy needs nothing else from the repository. Change the image `name` in `tesseract_config.yaml` so the build doesn't replace the original image.
+
+To accept more inputs, add fields to the `InputSchema` in `tesseract_api.py`, which subclasses the canonical schema from the copy in `mosaic_shared/`.
+
 ## Mesh solvers {#mesh-solvers}
 
 Mesh schemas carry hexahedral connectivity and per-face boundary conditions, and these inputs have no defaults. Each mesh domain's schema module provides `make_default_inputs(...)`, which builds a minimal valid input dictionary you can then modify. For the structural cantilever with a FEniCS image built from `mosaic/tesseracts/structural-mesh/fenics-structural`:
@@ -103,7 +126,7 @@ import jax.numpy as jnp
 import numpy as np
 from tesseract_core import Tesseract
 from tesseract_jax import apply_tesseract
-from mosaic_shared.problems.structural_mesh import make_default_inputs
+from mosaic.mosaic_shared.problems.structural_mesh import make_default_inputs
 
 inputs = make_default_inputs(nx=16, ny=8, nz=1)
 rho = np.random.uniform(0.2, 0.8, size=16 * 8).astype(np.float32)  # one density per cell
@@ -116,7 +139,7 @@ with Tesseract.from_image("fenics_structural_mesh:latest") as t:
     grad_rho = jax.grad(compliance)(jnp.asarray(rho))
 ```
 
-The thermal domain follows the same pattern with `mosaic_shared.problems.thermal_mesh.make_default_inputs(...)`.
+The thermal domain follows the same pattern with `mosaic.mosaic_shared.problems.thermal_mesh.make_default_inputs(...)`.
 
 ## GPU and memory
 

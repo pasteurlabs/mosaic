@@ -77,11 +77,10 @@ The last command builds the CPU-only heat-transfer solvers and runs a reduced fo
 
 ## Use solvers in your own code
 
-Every solver is a standalone Tesseract that you can call from your own JAX or PyTorch code without the benchmark harness. Build the image once, then differentiate through it with [tesseract-jax](https://github.com/pasteurlabs/tesseract-jax):
+Every solver is a standalone Tesseract that you can call from your own JAX or PyTorch code without the benchmark harness. CI publishes each solver's image, so you can differentiate through it with [tesseract-jax](https://github.com/pasteurlabs/tesseract-jax) right away:
 
 ```bash
-pip install -e mosaic/mosaic_shared tesseract-jax
-tesseract build mosaic/tesseracts/navier-stokes-grid/exponax
+pip install -e . tesseract-jax
 ```
 
 ```python
@@ -89,25 +88,26 @@ import jax
 import jax.numpy as jnp
 from tesseract_core import Tesseract
 from tesseract_jax import apply_tesseract
-from mosaic_shared.problems.navier_stokes_grid.schemas import make_vortex_ic
+from mosaic import get_solver_image
+from mosaic.mosaic_shared.problems.navier_stokes_grid import make_vortex_ic
 
 inputs = {"v0": make_vortex_ic(N=64, seed=42), "viscosity": jnp.array([0.01]), "steps": 50}
 
-with Tesseract.from_image("exponax_navier_stokes_grid:latest") as t:
+with Tesseract.from_image(get_solver_image("navier-stokes-grid/exponax")) as t:
     def loss(v0):
         return jnp.mean(apply_tesseract(t, {**inputs, "v0": v0})["result"] ** 2)
 
     grad_v0 = jax.grad(loss)(inputs["v0"])
 ```
 
-[Use a solver in your code](https://docs.pasteurlabs.ai/projects/mosaic/stable/standalone.html) covers the inputs and outputs, PyTorch, running without Docker, mesh solvers and GPUs.
+Each solver directory carries its own copy of the canonical schemas, so you can also copy one out of the repository, adapt it and build it on its own. [Use a solver in your code](https://docs.pasteurlabs.ai/projects/mosaic/stable/standalone.html) covers the inputs and outputs, PyTorch, running without Docker, adapting a solver, mesh solvers and GPUs.
 
 ## Contribute
 
 Mosaic is designed to grow with its community. There are three main ways to contribute, roughly in order of scope:
 
 - **Tune an existing solver** and record what you changed in its intervention record. See [tuning an existing solver](https://docs.pasteurlabs.ai/projects/mosaic/stable/contributing.html#tuning-an-existing-solver).
-- **Add a solver** to an existing domain, with three files under `mosaic/tesseracts/<domain>/<solver-name>/`. See [Add a solver](https://docs.pasteurlabs.ai/projects/mosaic/stable/add-solver.html).
+- **Add a solver** to an existing domain, in a directory under `mosaic/tesseracts/<domain>/<solver-name>/`. See [Add a solver](https://docs.pasteurlabs.ai/projects/mosaic/stable/add-solver.html).
 - **Add a problem** for new physics, scaffolded with `mosaic new-domain <name> --from-template <template>`. See [Add a problem](https://docs.pasteurlabs.ai/projects/mosaic/stable/add-problem.html).
 
 The [contributing guide](https://docs.pasteurlabs.ai/projects/mosaic/stable/contributing.html) covers the development setup, the pull request workflow and the conventions. [CONTRIBUTING.md](CONTRIBUTING.md) has the contributor license agreement and the code of conduct. For questions, [open an issue](https://github.com/pasteurlabs/mosaic/issues) or visit the [Tesseract Forum](https://si-tesseract.discourse.group/).
@@ -122,7 +122,7 @@ mosaic/
     problems/             # one package per problem (ns-grid, ns-3d-grid, structural-mesh, thermal-mesh, thermal-transient)
       shared/             # suite kernels shared across problems (forward, gradient, cost, optimization, ics)
         plots/            # plotting infrastructure
-  mosaic_shared/          # canonical schemas and shared types for the solvers (also pip-installable)
+  mosaic_shared/          # canonical schemas and shared types, copied into every solver directory
   templates/              # templates for scaffolding new domains
   tesseracts/             # solvers, one Tesseract per directory
     navier-stokes-grid/   # incompressible flow on grids, 2D and 3D

@@ -17,7 +17,8 @@ and a cylinder. Call one of the checks from the solver's ``InputSchema``::
 from typing import Any
 
 import numpy as np
-from mosaic_shared.schema_types import ObstacleShape
+
+from ...schema_types import ObstacleShape
 
 CHANNEL_BCS = {
     "x_lo": "dirichlet",

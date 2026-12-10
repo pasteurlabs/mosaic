@@ -30,10 +30,11 @@ unsupported solver fails loudly instead of returning the steady answer.
 """
 
 import numpy as np
-from mosaic_shared.problems.thermal_mesh import InputSchema as _ThermalInputSchema
-from mosaic_shared.problems.thermal_mesh import OutputSchema
 from pydantic import BaseModel, Field, model_validator
 from tesseract_core.runtime import Array, Float32
+
+from ..thermal_mesh import InputSchema as _ThermalInputSchema
+from ..thermal_mesh import OutputSchema
 
 
 class TransientFields(BaseModel):

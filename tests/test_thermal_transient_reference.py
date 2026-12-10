@@ -124,7 +124,7 @@ def test_discrete_output_converges_to_the_continuum_one():
 
 
 def test_transient_inputs_need_positive_dt():
-    from mosaic_shared.problems.thermal_transient import TransientFields
+    from mosaic.mosaic_shared.problems.thermal_transient import TransientFields
 
     TransientFields(steps=0)  # steady: dt unused
     TransientFields(steps=10, dt=np.array([0.1], dtype=np.float32))
@@ -133,8 +133,9 @@ def test_transient_inputs_need_positive_dt():
             TransientFields(steps=10, dt=np.array([dt], dtype=np.float32))
 
     # abstract_eval (used by tesseract-jax on every call) validates shapes, not values.
-    from mosaic_shared.problems.thermal_mesh import OutputSchema
     from tesseract_core.runtime.schema_generation import create_abstract_eval_schema
+
+    from mosaic.mosaic_shared.problems.thermal_mesh import OutputSchema
 
     abstract_inputs, _ = create_abstract_eval_schema(TransientFields, OutputSchema)
     abstract_inputs.model_validate(

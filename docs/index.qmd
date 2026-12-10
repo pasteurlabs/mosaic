@@ -160,7 +160,7 @@ Solver
 : One Tesseract under a domain directory, wrapping one library. A solver can serve several problems and setups. The `navier-stokes-grid` solvers serve both Navier–Stokes problems.
 
 Backend
-: The runtime or AD framework a solver is built on, such as JAX or PyTorch, as recorded in its `metadata.mosaic.backend`.
+: The runtime or AD framework a solver is built on, such as JAX or PyTorch, as recorded as `backend` in its `mosaic.yaml`.
 
 ## Solvers as Tesseracts {#tesseracts}
 
