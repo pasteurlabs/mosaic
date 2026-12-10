@@ -1,0 +1,76 @@
+name: "JAX-CFD"
+backend: jax
+family: projection
+scheme: "FV + projection"
+discretization: FV
+numerics: "Van Leer, explicit diffusion, fast-diagonalization projection"
+ad_strategy: autodiff
+differentiable: true
+uses_gpu: true
+internal_dtype: float64
+doc_url: "https://github.com/google/jax-cfd"
+# What it took to run JAX-CFD here, beyond expressing the setup through
+# its API. Format: mosaic/benchmarks/core/interventions.py.
+abstraction: framework
+interventions:
+  - id: float64-simulation
+    title: Runs the simulation in float64
+    level: L0
+    necessity: unknown
+    what: >
+      Enables jax_enable_x64 and runs every step in float64. The public
+      state stays float32.
+    why:
+      buoyancy:
+        consequences: [incorrect-gradient]
+        symptom: >
+          Per the code comment, the denominators of the Van Leer flux
+          ratios underflow in reverse mode in the small tails of the
+          float32 plumes. Not measured separately.
+        evidence: Comment at the top of tesseract_api.py.
+    provenance: mosaic-team
+  - id: closed-wall-van-leer
+    title: Builds the closed-wall Van Leer convection by hand
+    level: L2
+    necessity: required
+    what: >
+      Passes a convect function that applies advection.advect_van_leer to
+      each velocity component to semi_implicit_navier_stokes.
+    why:
+      buoyancy:
+        consequences: [cannot-express]
+        symptom: >
+          JAX-CFD's Van Leer convection, advect_van_leer_using_limiters,
+          supports only periodic boundaries, per the code comment.
+        evidence: Comment above convect in apply_jit.
+    provenance: mosaic-team
+  - id: wall-flux-pressure-solve
+    title: Imposes the wall velocity before the pressure solve
+    level: L2
+    necessity: unknown
+    what: >
+      Wraps pressure.solve_fast_diag in a pressure_solve that imposes the
+      wall boundary conditions on the provisional velocity before forming
+      the Poisson right-hand side.
+    why:
+      buoyancy:
+        consequences: [inaccurate-forward]
+        symptom: >
+          Per the code comment, buoyancy and diffusion change the
+          provisional wall faces, so the boundary flux and the pressure
+          equation would disagree. Not measured separately.
+        evidence: Comment in pressure_solve in apply_jit.
+    provenance: mosaic-team
+  - id: xla-gpu-flags
+    title: Disables XLA GPU autotuning and cuBLASLt
+    level: L0
+    necessity: unknown
+    what: >
+      Sets XLA_FLAGS to --xla_gpu_autotune_level=0
+      --xla_gpu_enable_cublaslt=false in the image environment.
+    why:
+      buoyancy:
+        consequences: []
+        symptom: No reason is recorded.
+    provenance: mosaic-team
+deviations: []

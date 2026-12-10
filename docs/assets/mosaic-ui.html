@@ -1,0 +1,167 @@
+<script type="text/javascript">
+// Interactive pieces of the experiment explorer on the results overview, all
+// progressive enhancements over the static Quarto output (without JS every
+// tile shows its details inline):
+//
+//   * Explorer toolbar: search + filter chips over the `.exp-tile` elements
+//     inside the element named by the toolbar's `data-target`. Each
+//     `.chip-filters[data-filter="<key>"]` group filters on the tiles'
+//     `data-<key>` attribute; a chip with an empty `data-value` shows all.
+//   * Detail dialog: clicking a tile opens its details in a modal. The
+//     details node is moved (not cloned) so ids and handlers stay intact, and
+//     moved back on close.
+
+(function () {
+  "use strict";
+
+  document.documentElement.classList.add("js-ready");
+
+  // ── Sticky toolbars sit just under the (auto-hiding) navbar ──────────────
+  function trackHeader() {
+    const header = document.getElementById("quarto-header");
+    if (!header) return;
+    const update = () => {
+      const hidden = header.classList.contains("headroom--unpinned");
+      const h = hidden ? 8 : header.getBoundingClientRect().height + 8;
+      document.documentElement.style.setProperty("--m-header-h", h + "px");
+    };
+    update();
+    new MutationObserver(update).observe(header, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+    window.addEventListener("resize", update);
+  }
+
+  // ── Dialog ────────────────────────────────────────────────────────────────
+  let dialog = null;
+  let restore = null;
+
+  function getDialog() {
+    if (dialog) return dialog;
+    dialog = document.createElement("dialog");
+    dialog.className = "m-dialog";
+    dialog.setAttribute("aria-labelledby", "m-dialog-title");
+    dialog.innerHTML =
+      '<div class="m-dialog-head">' +
+      '<h2 id="m-dialog-title"></h2><div class="m-dialog-sub"></div>' +
+      '<button type="button" class="m-dialog-close" aria-label="Close">×</button></div>' +
+      '<div class="m-dialog-body"></div>';
+    document.body.appendChild(dialog);
+    dialog.querySelector(".m-dialog-close").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("click", (e) => {
+      if (e.target === dialog) dialog.close(); // backdrop click
+    });
+    dialog.addEventListener("close", () => {
+      if (restore) restore();
+      restore = null;
+    });
+    return dialog;
+  }
+
+  function openDialog({ title, sub, detail }) {
+    const d = getDialog();
+    if (d.open) d.close();
+    d.querySelector("#m-dialog-title").textContent = title || "";
+    const subEl = d.querySelector(".m-dialog-sub");
+    subEl.replaceChildren(...(sub || []));
+    const body = d.querySelector(".m-dialog-body");
+    body.replaceChildren();
+    if (detail) {
+      const parent = detail.parentNode;
+      const next = detail.nextSibling;
+      body.appendChild(detail);
+      restore = () => parent.insertBefore(detail, next);
+    }
+    d.showModal();
+    body.scrollTop = 0;
+  }
+
+  function cloneOf(el) {
+    return el ? el.cloneNode(true) : null;
+  }
+
+  function openExperiment(tile) {
+    const t = tile.querySelector(".exp-tile-title");
+    const chips = tile.querySelector(".exp-tile-body > p");
+    const desc = tile.querySelector(".exp-tile-desc");
+    openDialog({
+      title: t ? t.textContent.trim() : "",
+      sub: [cloneOf(chips), cloneOf(desc)].filter(Boolean),
+      detail: tile.querySelector(".exp-tile-detail"),
+    });
+  }
+
+  function wireTiles() {
+    document.addEventListener("click", (e) => {
+      const el = e.target.closest(".exp-tile");
+      if (!el || e.target.closest("a, button, .m-dialog")) return;
+      openExperiment(el);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const el = e.target.closest && e.target.closest(".exp-tile");
+      if (!el || el !== e.target) return;
+      e.preventDefault();
+      openExperiment(el);
+    });
+  }
+
+  // ── Explorer toolbars ─────────────────────────────────────────────────────
+  function wireExplorer(toolbar) {
+    const root = document.getElementById(toolbar.dataset.target);
+    if (!root) return;
+    const items = Array.from(root.querySelectorAll(".exp-tile"));
+    const input = toolbar.querySelector(".explorer-search");
+    const count = toolbar.querySelector(".explorer-count");
+    const state = {};
+
+    let empty = root.querySelector(".explorer-empty");
+    if (!empty) {
+      empty = document.createElement("div");
+      empty.className = "explorer-empty is-filtered-out";
+      empty.textContent = "Nothing matches these filters.";
+      root.appendChild(empty);
+    }
+
+    function apply() {
+      const q = (input ? input.value : "").trim().toLowerCase();
+      const terms = q.split(/\s+/).filter(Boolean);
+      let shown = 0;
+      items.forEach((el) => {
+        const hay = (el.dataset.search || el.textContent).toLowerCase();
+        let ok = terms.every((t) => hay.includes(t));
+        for (const [key, val] of Object.entries(state)) {
+          if (val && el.dataset[key] !== val) ok = false;
+        }
+        el.classList.toggle("is-filtered-out", !ok);
+        if (ok) shown++;
+      });
+      empty.classList.toggle("is-filtered-out", shown > 0);
+      if (count) {
+        count.textContent =
+          shown === items.length ? `${items.length} experiments` : `${shown} of ${items.length} experiments`;
+      }
+    }
+
+    toolbar.querySelectorAll(".chip-filters").forEach((group) => {
+      const key = group.dataset.filter;
+      group.addEventListener("click", (e) => {
+        const btn = e.target.closest(".chip-btn");
+        if (!btn) return;
+        group.querySelectorAll(".chip-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        state[key] = btn.dataset.value;
+        apply();
+      });
+    });
+    if (input) input.addEventListener("input", apply);
+    apply();
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    trackHeader();
+    wireTiles();
+    document.querySelectorAll(".explorer-toolbar").forEach(wireExplorer);
+  });
+})();
+</script>

@@ -98,6 +98,7 @@ def apply_jit(inputs: dict) -> dict:
                 vertical_force,
             )
 
+        # mosaic-intervention: closed-wall-van-leer
         # The default advect_van_leer_using_limiters only supports periodic BCs.
         # This native Van Leer implementation explicitly handles closed walls.
         def convect(v: tuple):
@@ -105,12 +106,17 @@ def apply_jit(inputs: dict) -> dict:
                 cfd.advection.advect_van_leer(component, v, dt) for component in v
             )
 
+        # mosaic-intervention-end: closed-wall-van-leer
+
+        # mosaic-intervention: wall-flux-pressure-solve
         def pressure_solve(v: tuple, q0: Any, pressure_bc: Any):
             # Buoyancy and diffusion can change provisional wall faces. Enforce
             # impermeability before forming the Poisson RHS, not only after
             # projection, so the boundary flux and pressure equation agree.
             bounded = tuple(u.bc.impose_bc(u.array) for u in v)
             return cfd.pressure.solve_fast_diag(bounded, q0, pressure_bc)
+
+        # mosaic-intervention-end: wall-flux-pressure-solve
 
         momentum_step = cfd.equations.semi_implicit_navier_stokes(
             density=1.0,

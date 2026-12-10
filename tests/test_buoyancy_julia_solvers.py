@@ -29,7 +29,10 @@ def solver(request):
     )
     spec = importlib.util.spec_from_file_location(f"buoyancy_{request.param}", path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # The solver imports its vendored mosaic_shared copy.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.syspath_prepend(str(path.parent))
+        spec.loader.exec_module(module)
     return module
 
 

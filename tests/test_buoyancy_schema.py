@@ -7,7 +7,8 @@ import math
 
 import numpy as np
 import pytest
-from mosaic_shared.problems.buoyancy_grid import (
+
+from mosaic.mosaic_shared.problems.buoyancy_grid import (
     InputSchema,
     make_interacting_plumes_ic,
     make_plume_ic,

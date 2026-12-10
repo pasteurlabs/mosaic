@@ -92,7 +92,7 @@ def run(args: argparse.Namespace) -> None:
         "wall_seconds": elapsed,
         "adapter_sha256": sha(api),
         "ic_source_sha256": sha(
-            Path(args.repo) / "mosaic/mosaic_shared/problems/buoyancy_grid.py"
+            Path(args.repo) / "mosaic/mosaic_shared/problems/buoyancy_grid/schemas.py"
         ),
         "artifact_sha256": sha(stem.with_suffix(".npz")),
         "diagnostics": diagnostics(state, initial),

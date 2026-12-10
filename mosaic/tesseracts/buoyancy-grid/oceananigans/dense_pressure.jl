@@ -1,6 +1,7 @@
 # Copyright 2026 Pasteur Labs. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+# mosaic-intervention: dense-pressure-solver
 import Oceananigans.Models.NonhydrostaticModels: solve_for_pressure!
 
 # Same uniform-grid MAC Neumann inverse as the native FFTW pressure solver.
@@ -47,3 +48,4 @@ function solve_for_pressure!(pressure, solver::DenseNeumannSolver, ::Nothing, ve
     end
     return pressure
 end
+# mosaic-intervention-end: dense-pressure-solver

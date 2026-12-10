@@ -7,20 +7,4 @@ description: >
   Gradients via wp.Tape kernel-level VJP, with adjoint CG solves.
 build_config:
   package_data:
-    - ["../../../mosaic_shared", "/tmp/mosaic_shared"]
-  custom_build_steps:
-    - "RUN /python-env/bin/pip install /tmp/mosaic_shared"
-
-metadata:
-  mosaic:
-    name: "Warp-NS"
-    backend: warp
-    family: fd
-    scheme: "Chorin projection (2D+3D), spectral FFT / CG Neumann Poisson, wp.Tape VJP"
-    discretization: FD
-    numerics: "Projection, Euler"
-    ad_strategy: autodiff
-    differentiable: true
-    uses_gpu: true
-    internal_dtype: float32
-    doc_url: "https://github.com/NVIDIA/warp"
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]

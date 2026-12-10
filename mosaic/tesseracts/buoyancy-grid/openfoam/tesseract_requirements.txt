@@ -1,2 +1,1 @@
 numpy>=2.0,<3
-../../../mosaic_shared

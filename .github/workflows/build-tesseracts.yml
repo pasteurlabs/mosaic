@@ -36,10 +36,32 @@ jobs:
     name: Discover solvers
     if: github.event_name != 'workflow_call'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # look up the pull request a commit was merged from
     outputs:
       matrix: ${{ steps.detect.outputs.matrix }}
+      release_version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v6
+
+      # A release commit is the squash merge of a bot/release/vX.Y.Z pull
+      # request, the branch release.yml opens and checks for when it creates
+      # the release. The build job tags that commit's images with the version,
+      # which mosaic.get_solver_image() defaults to.
+      - id: release
+        name: Detect release commit
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BRANCH=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
+            --jq '[.[] | select(.merged_at != null and .base.ref == "main")][0].head.ref // ""')
+          if [[ "$BRANCH" =~ ^bot/release/(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+            echo "Release commit: ${BASH_REMATCH[1]}"
+          fi
 
       - id: detect
         name: Enumerate solvers for domain
@@ -84,12 +106,10 @@ jobs:
           sudo docker image prune --all --force
           df -h /
 
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: "pyproject.toml"
+      - uses: astral-sh/setup-uv@v10.3.3
 
-      - name: Install tesseract-core
-        run: pip install tesseract-core
+      - name: Install Mosaic (for the locked tesseract-core)
+        run: cp production.uv.lock uv.lock && uv sync --frozen
 
       - name: Log in to GHCR
         # Only the publish (push-to-main / dispatch) path pushes to GHCR, so
@@ -120,7 +140,7 @@ jobs:
         id: image
         run: |
           CONFIG="mosaic/tesseracts/${{ matrix.domain }}/${{ matrix.solver }}/tesseract_config.yaml"
-          IMAGE_NAME=$(python3 -c "import yaml; print(yaml.safe_load(open('$CONFIG'))['name'])")
+          IMAGE_NAME=$(uv run python -c "import yaml; print(yaml.safe_load(open('$CONFIG'))['name'])")
           GHCR_BASE="ghcr.io/${{ github.repository_owner }}/mosaic/${IMAGE_NAME}"
           echo "image_name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
           echo "ghcr_base=${GHCR_BASE}" >> "$GITHUB_OUTPUT"
@@ -135,7 +155,7 @@ jobs:
             --cache-to type=inline
         run: |
           SOLVER_DIR="mosaic/tesseracts/${{ matrix.domain }}/${{ matrix.solver }}"
-          tesseract --loglevel debug build --tag latest "${SOLVER_DIR}"
+          uv run tesseract --loglevel debug build --tag latest "${SOLVER_DIR}"
 
       # ── main-push path: publish to GHCR ──────────────────────────────
       # Push-to-main (and manual dispatch) publish the baseline images that PR
@@ -147,6 +167,7 @@ jobs:
         if: inputs.matrix == ''
         env:
           IMAGE_SHA: ${{ github.sha }}
+          VERSION: ${{ needs.discover.outputs.release_version }}
         run: |
           IMAGE_NAME="${{ steps.image.outputs.image_name }}"
           GHCR_BASE="${{ steps.image.outputs.ghcr_base }}"
@@ -165,6 +186,14 @@ jobs:
             echo "Pushed ${GHCR_BASE}:latest"
           else
             echo "Skipping :latest tag — only main pushes update :latest"
+          fi
+
+          # A release commit also gets the release version (see the discover
+          # job).
+          if [[ -n "${VERSION}" ]]; then
+            docker tag "${LOCAL_IMAGE}" "${GHCR_BASE}:${VERSION}"
+            docker push "${GHCR_BASE}:${VERSION}"
+            echo "Pushed ${GHCR_BASE}:${VERSION}"
           fi
 
       # ── PR path: export the built image as an artifact ───────────────

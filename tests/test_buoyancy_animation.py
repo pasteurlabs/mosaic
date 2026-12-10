@@ -92,7 +92,7 @@ def test_animation_all_solvers_frames_and_fixed_paired_row_scales(tmp_path):
 
 
 def test_docs_prefer_animation_over_poster_and_interactive_chart(tmp_path):
-    from docs.generate_results import _chart_block, _img_tag
+    from docs.scripts.generate_results import _chart_block, _img_tag
 
     png = tmp_path / "error_evolution.png"
     png.write_bytes(b"poster")

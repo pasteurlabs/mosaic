@@ -25,13 +25,17 @@ def solver(request):
         f"buoyancy_{request.param.replace('-', '_')}", path
     )
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # The solver imports its vendored mosaic_shared copy.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.syspath_prepend(str(path.parent))
+        spec.loader.exec_module(module)
     return module
 
 
 def _inputs():
     import jax.numpy as jnp
-    from mosaic_shared.problems.buoyancy_grid import make_plume_ic
+
+    from mosaic.mosaic_shared.problems.buoyancy_grid import make_plume_ic
 
     return {
         "state0": jnp.asarray(make_plume_ic(8)),

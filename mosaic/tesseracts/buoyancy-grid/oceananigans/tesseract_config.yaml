@@ -6,6 +6,7 @@ description: >
   CPU implementation with Enzyme state reverse-mode differentiation.
 build_config:
   package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
     - ["./solver.jl", "/opt/oceananigans/solver.jl"]
     - ["./dense_pressure.jl", "/opt/oceananigans/dense_pressure.jl"]
   custom_build_steps:
@@ -25,16 +26,3 @@ env:
   OPENBLAS_NUM_THREADS: "1"
   JULIA_NUM_PRECOMPILE_TASKS: "2"
   OCEANANIGANS_SOLVER_PATH: "/opt/oceananigans/solver.jl"
-metadata:
-  mosaic:
-    name: "Oceananigans"
-    backend: julia
-    family: projection
-    scheme: "FV + pressure projection"
-    discretization: FV
-    numerics: "Third-order upwind, RK3"
-    ad_strategy: autodiff
-    differentiable: true
-    uses_gpu: false
-    internal_dtype: float64
-    doc_url: "https://clima.github.io/OceananigansDocumentation/stable/"

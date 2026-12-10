@@ -1,4 +1,4 @@
-name: ins_buoyancy_grid
+name: ins_jl_buoyancy_grid
 version: "0.1.0"
 description: >
   Native IncompressibleNavierStokes.jl Boussinesq flow in a closed no-slip square, with transported
@@ -6,6 +6,7 @@ description: >
   CPU implementation with Zygote state reverse-mode differentiation.
 build_config:
   package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
     - ["./solver.jl", "/opt/ins-buoyancy/solver.jl"]
   custom_build_steps:
     - "RUN apt-get update -qq && apt-get install -y -q --no-install-recommends wget ca-certificates gcc g++ && rm -rf /var/lib/apt/lists/*"
@@ -24,16 +25,3 @@ env:
   OPENBLAS_NUM_THREADS: "1"
   JULIA_NUM_PRECOMPILE_TASKS: "2"
   INS_BUOYANCY_SOLVER_PATH: "/opt/ins-buoyancy/solver.jl"
-metadata:
-  mosaic:
-    name: "INS.jl"
-    backend: julia
-    family: projection
-    scheme: "FV + pressure projection"
-    discretization: FV
-    numerics: "Centered advection, RK4"
-    ad_strategy: autodiff
-    differentiable: true
-    uses_gpu: false
-    internal_dtype: float64
-    doc_url: "https://agdestein.github.io/IncompressibleNavierStokes.jl/dev/"

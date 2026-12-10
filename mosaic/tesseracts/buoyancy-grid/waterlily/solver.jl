@@ -4,6 +4,7 @@
 module MosaicWaterLily
 using WaterLily
 
+# mosaic-intervention: no-slip-walls
 # Native WaterLily grid has unit spacing: velocity is converted to cells/s.
 # Tangential ghost reflection implements no-slip (upstream defaults to free-slip).
 function walls!(u)
@@ -17,7 +18,9 @@ function walls!(u)
     u[end, :, 2] .= -u[end-1, :, 2]
     return u
 end
+# mosaic-intervention-end: no-slip-walls
 
+# mosaic-intervention: coupled-scalar-transport
 function scalarwalls!(c)
     c[1, :] .= c[2, :]
     c[end, :] .= c[end-1, :]
@@ -52,11 +55,13 @@ function momentum_rhs!(a, c, b)
         a.f[i, j, 2] += b * (c[i, j] + c[i, j-1]) / 2
     end
 end
+# mosaic-intervention-end: coupled-scalar-transport
 
 function solve_pressure!(p::WaterLily.MultiLevelPoisson, tolerance)
     WaterLily.solver!(p; tol=tolerance, itmx=1000)
 end
 
+# mosaic-intervention: red-black-pressure-fallback
 function pressure_converged(p, tolerance)
     return WaterLily.L∞(p) < tolerance &&
            WaterLily.L₁(p) < WaterLily.l1n_tol(p, tolerance)
@@ -71,7 +76,9 @@ function solve_pressure!(p::WaterLily.Poisson, tolerance)
         WaterLily.GaussSeidelRB!(p)
     end
 end
+# mosaic-intervention-end: red-black-pressure-fallback
 
+# mosaic-intervention: coupled-scalar-transport
 function project!(a, p)
     walls!(a.u)
     # Reset the pressure guess each projection: no hidden warmstart is needed
@@ -93,6 +100,7 @@ function project!(a, p)
     end
     walls!(a.u)
 end
+# mosaic-intervention-end: coupled-scalar-transport
 
 function simulate(state, nu, kappa, b, dt, steps, extent)
     n = size(state, 1)
@@ -122,6 +130,7 @@ function simulate(state, nu, kappa, b, dt, steps, extent, ::Val{multilevel}) whe
     r = similar(c)
     c0 = similar(c)
 
+    # mosaic-intervention: coupled-scalar-transport
     # Coupled Heun predictor/corrector with native momentum fluxes and a
     # native pressure solve at both stages; no adaptive timestep/history.
     for _ = 1:steps
@@ -141,6 +150,7 @@ function simulate(state, nu, kappa, b, dt, steps, extent, ::Val{multilevel}) whe
         scalarwalls!(c)
         project!(a, p)
     end
+    # mosaic-intervention-end: coupled-scalar-transport
 
     out = zeros(T, n, n, 3)
     out[1:n-1, :, 1] .= h .* a.u[3:n+1, 2:n+1, 1]

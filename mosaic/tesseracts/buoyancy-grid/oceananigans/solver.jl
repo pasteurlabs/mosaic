@@ -10,7 +10,9 @@ Enzyme.Compiler.RunAttributor[] = false
 # Match Oceananigans 0.113.6 test/enzyme/enzyme.jl type-analysis settings.
 Enzyme.API.looseTypeAnalysis!(true)
 Enzyme.API.maxtypeoffset!(2032)
+# mosaic-intervention: dense-pressure-solver
 include("dense_pressure.jl")
+# mosaic-intervention-end: dense-pressure-solver
 using Oceananigans.TimeSteppers: time_step!
 
 function make_model(n; extent=1.0, viscosity=0.001, diffusivity=0.001, buoyancy=1.0)
@@ -32,7 +34,9 @@ function make_model(n; extent=1.0, viscosity=0.001, diffusivity=0.001, buoyancy=
     buoyancy_model = SeawaterBuoyancy(gravitational_acceleration=1.0,
         equation_of_state=eos, constant_salinity=0.0)
     return NonhydrostaticModel(grid;
+        # mosaic-intervention: dense-pressure-solver
         pressure_solver=DenseNeumannSolver(grid),
+        # mosaic-intervention-end: dense-pressure-solver
         buoyancy=buoyancy_model, tracers=:T, advection=UpwindBiased(order=3),
         timestepper=:RungeKutta3,
         closure=ScalarDiffusivity(ν=viscosity, κ=diffusivity),

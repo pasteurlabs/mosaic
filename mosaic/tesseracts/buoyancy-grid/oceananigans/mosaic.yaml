@@ -1,0 +1,58 @@
+name: "Oceananigans"
+backend: julia
+family: projection
+scheme: "FV + pressure projection"
+discretization: FV
+numerics: "Third-order upwind, RK3"
+ad_strategy: autodiff
+differentiable: true
+uses_gpu: false
+internal_dtype: float64
+doc_url: "https://clima.github.io/OceananigansDocumentation/stable/"
+# What it took to run Oceananigans here, beyond expressing the setup through
+# its API. Format: mosaic/benchmarks/core/interventions.py.
+abstraction: framework
+interventions:
+  - id: dense-pressure-solver
+    title: Replaces the FFT pressure solve
+    level: L3
+    necessity: required
+    what: >
+      Passes a pressure solver of its own and extends Oceananigans'
+      solve_for_pressure! for it. It applies the same uniform-grid Neumann
+      inverse as the native FFT solver with dense cosine matrices.
+    why:
+      buoyancy:
+        consequences: [no-gradient]
+        symptom: Enzyme has no rules for the FFTW calls of the native solver.
+        evidence: Comment at the top of dense_pressure.jl.
+    provenance: mosaic-team
+  - id: enzyme-type-analysis
+    title: Uses the Enzyme settings of Oceananigans' tests
+    level: L1
+    necessity: unknown
+    what: >
+      Disables Enzyme's Attributor pass, enables loose type analysis and
+      sets the maximum type offset to 2032, as Oceananigans 0.113.6's
+      Enzyme tests do.
+    why:
+      buoyancy:
+        consequences: []
+        symptom: >
+          Not measured without them. Per the code comment, the Attributor
+          pass is also disabled upstream on Julia 1.12 and later.
+    provenance: mosaic-team
+  - id: julia-1-12
+    title: Runs on Julia 1.12
+    level: L0
+    necessity: required
+    what: Pins Julia 1.12.6 in the image.
+    why:
+      buoyancy:
+        consequences: [crash]
+        symptom: >
+          Reverse-mode compilation crashed under Julia 1.11.7 in the
+          Python-Julia runtime.
+        evidence: "#211, buoyancy results page."
+    provenance: mosaic-team
+deviations: []

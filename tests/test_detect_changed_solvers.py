@@ -45,6 +45,12 @@ def _detect(*paths: str) -> list[tuple[str, str]]:
             [("structural-mesh", "topopt-jl")],
         ),
         (["mosaic/mosaic_shared/schema_types.py"], []),
+        (
+            [
+                "mosaic/tesseracts/thermal-mesh/fenics-heat/mosaic_shared/schema_types.py"
+            ],
+            [("thermal-mesh", "fenics-heat")],
+        ),
     ],
 )
 def test_detects_solvers_from_changed_paths(paths, expected):

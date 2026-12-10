@@ -6,6 +6,7 @@ description: >
   Uses the native CPU SIMD backend and Enzyme reverse-mode differentiation.
 build_config:
   package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
     - ["./solver.jl", "/opt/waterlily/solver.jl"]
     - ["./vjp.jl", "/opt/waterlily/vjp.jl"]
   custom_build_steps:
@@ -25,16 +26,3 @@ env:
   JULIA_NUM_THREADS: "1"
   OPENBLAS_NUM_THREADS: "1"
   JULIA_NUM_PRECOMPILE_TASKS: "2"
-metadata:
-  mosaic:
-    name: "WaterLily"
-    backend: julia
-    family: projection
-    scheme: "FV + projection"
-    discretization: FV
-    numerics: "Native momentum fluxes, upwind scalar, Heun, native multigrid projection (red-black smoothing on noncoarsenable grids)"
-    ad_strategy: autodiff
-    differentiable: true
-    uses_gpu: false
-    internal_dtype: float64
-    doc_url: "https://waterlily-jl.github.io/WaterLily.jl/stable/"

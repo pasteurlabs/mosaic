@@ -1,0 +1,67 @@
+name: "WaterLily"
+backend: julia
+family: projection
+scheme: "FV + projection"
+discretization: FV
+numerics: "Native momentum fluxes, upwind scalar, Heun, native multigrid projection (red-black smoothing on noncoarsenable grids)"
+ad_strategy: autodiff
+differentiable: true
+uses_gpu: false
+internal_dtype: float64
+doc_url: "https://waterlily-jl.github.io/WaterLily.jl/stable/"
+# What it took to run WaterLily here, beyond expressing the setup through
+# its API. Format: mosaic/benchmarks/core/interventions.py.
+abstraction: framework
+interventions:
+  - id: no-slip-walls
+    title: Writes the no-slip walls into the ghost cells
+    level: L2
+    necessity: required
+    what: >
+      Zeroes the normal wall velocity and reflects the tangential velocity
+      into the ghost cells after every update.
+    why:
+      buoyancy:
+        consequences: [cannot-express]
+        symptom: >
+          WaterLily's walls are free-slip by default, and the setup
+          prescribes no-slip walls.
+        evidence: Comment above walls! in solver.jl.
+    provenance: mosaic-team
+  - id: coupled-scalar-transport
+    title: Adds the scalar, the buoyancy force and the coupled time step
+    level: L2
+    necessity: required
+    what: >
+      Transports the scalar with conservative upwind fluxes and zero flux
+      at the walls, adds the buoyancy force to WaterLily's momentum
+      tendency from conv_diff!, and advances both with a Heun
+      predictor-corrector. After each stage it projects the velocity
+      with a projection written from WaterLily's divergence, Poisson
+      solver and pressure gradient.
+    why:
+      buoyancy:
+        consequences: [cannot-express]
+        symptom: >
+          WaterLily's Flow has no transported scalar or buoyancy force.
+        evidence: scalar_rhs!, momentum_rhs! and simulate in solver.jl.
+    provenance: mosaic-team
+  - id: red-black-pressure-fallback
+    title: Smooths the pressure by hand on non-coarsenable grids
+    level: L2
+    necessity: unknown
+    what: >
+      On grids that WaterLily's multigrid cannot coarsen (N < 8 or N not
+      a multiple of 4), iterates the native red-black Gauss-Seidel
+      smoother until the residual meets the tolerance, instead of the
+      native PCG, and raises if the pressure solve does not converge.
+    why:
+      buoyancy:
+        consequences: [inaccurate-forward]
+        symptom: >
+          Per the code comment, the native PCG can stop at its roundoff
+          and alpha guards before it meets the tolerance. Not measured
+          separately.
+        evidence: Comments in solve_pressure! and simulate in solver.jl.
+    provenance: mosaic-team
+deviations: []

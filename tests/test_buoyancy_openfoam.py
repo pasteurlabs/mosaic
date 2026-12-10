@@ -19,7 +19,10 @@ def adapter():
     )
     spec = importlib.util.spec_from_file_location("buoyancy_openfoam", path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # The solver imports its vendored mosaic_shared copy.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.syspath_prepend(str(path.parent))
+        spec.loader.exec_module(module)
     return module
 
 
