@@ -8,11 +8,14 @@ from __future__ import annotations
 import atexit
 import concurrent.futures
 import contextlib
+import functools
 import json
 import logging
 import os
 import queue
+import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -65,6 +68,7 @@ from .console import (  # noqa: E402
     print_skip,
     print_warn,
 )
+from .memory import container_id_from_tesseract, gpu_count  # noqa: E402
 from .resources import container_memory_args  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -77,12 +81,12 @@ class WorkerContext:
     """Per-thread context set by :func:`run_with_gpu_pool`.
 
     Suites can read this inside their work callback (passed to
-    ``run_with_gpu_pool``) to discover which GPU they were assigned and
-    which image tag is serving — useful for ResourceSampler / MemoryPoller
-    construction.
+    ``run_with_gpu_pool``) to discover which GPU they were assigned (the
+    device a MemoryPoller samples) and which image tag is serving.
 
-    Both fields are ``None`` when no GPU pool is active (e.g. serial mode
-    or when called outside a runner-managed thread).
+    Both fields are ``None`` outside a runner-managed thread. In serial
+    mode ``gpu_id`` is the device :func:`_serial_vram_device` picks, ``None``
+    when there is no single one.
     """
 
     gpu_id: int | str | None
@@ -187,22 +191,87 @@ def _tracked_tesseract(tag: str, gpus: object, docker_args: object):
         num_workers=1,
         timeout=MOSAIC_TESSERACT_TIMEOUT_TUPLE,
     )
-    # Entering the context manager starts the container and populates
-    # _serve_context, which contains the container name we need to track.
     t.__enter__()
-    container_name = (t._serve_context or {}).get("container_name")
+    container_name = t.container_info().name
     if container_name:
         with _live_containers_lock:
             _live_containers.add(container_name)
     try:
         yield t
     finally:
+        # restart_container may have replaced the container started here.
+        container_name = container_id_from_tesseract(t)
         try:
             t.__exit__(None, None, None)
         finally:
             if container_name:
                 with _live_containers_lock:
                     _live_containers.discard(container_name)
+
+
+# ── Dead containers ───────────────────────────────────────────────────────────
+#
+# A server that dies mid-request becomes a ``container_died`` failure (see
+# harness.classify_failure), and the client learns nothing more about why.
+# Docker keeps the stopped container until teardown, together with its exit
+# code and logs, so those are read before the container is replaced. Without a
+# new container, the later points of a sweep would fail on the closed port
+# without running.
+
+_CONTAINER_LOG_TAIL_LINES = 30
+# The client can see the connection drop before Docker has recorded the exit.
+_CONTAINER_EXIT_WAIT_S = 5.0
+
+
+def _describe_exit(state: dict) -> str:
+    """One line on how a container stopped, from its ``docker inspect`` state."""
+    code = state.get("ExitCode")
+    text = f"container exited with code {code}"
+    # Exit codes above 128 mean the process was killed by signal (code - 128).
+    if isinstance(code, int) and code > 128:
+        with contextlib.suppress(ValueError):
+            text += f" ({signal.Signals(code - 128).name})"
+    if state.get("OOMKilled"):
+        text += ", killed by Docker for exceeding its memory limit"
+    if state.get("Error"):
+        text += f"; Docker reported: {state['Error']}"
+    return text
+
+
+def container_death_report(t: Tesseract) -> dict[str, str] | None:
+    """Return how ``t``'s container stopped and the last lines it logged.
+
+    The keys are ``container_exit`` and ``container_log``. Returns ``None``
+    for a Tesseract with no container (``inprocess:`` tags).
+    """
+    try:
+        container = t.container_info()
+    except (RuntimeError, AttributeError):
+        return None
+    try:
+        container.wait(timeout=_CONTAINER_EXIT_WAIT_S)
+    except TimeoutError:
+        container_exit = (
+            f"container still running {_CONTAINER_EXIT_WAIT_S:.0f} s "
+            "after the connection dropped"
+        )
+    else:
+        container.reload()
+        container_exit = _describe_exit(container.attrs.get("State", {}))
+    log_tail = t.server_logs().splitlines()[-_CONTAINER_LOG_TAIL_LINES:]
+    return {"container_exit": container_exit, "container_log": "\n".join(log_tail)}
+
+
+def restart_container(t: Tesseract) -> None:
+    """Serve ``t`` in a new container with the same image, GPUs and Docker args."""
+    old_name = t.container_info().name
+    t.teardown()
+    with _live_containers_lock:
+        _live_containers.discard(old_name)
+    t.serve()
+    new_name = t.container_info().name
+    with _live_containers_lock:
+        _live_containers.add(new_name)
 
 
 # ── Docker setup diagnostics ──────────────────────────────────────────────────
@@ -377,7 +446,7 @@ def build_all(
             return spec.image_tag
         config_path = cfg.tesseract_dir / spec.dir / "tesseract_config.yaml"
         if config_path.exists():
-            with open(config_path) as f:
+            with open(config_path, encoding="utf-8") as f:
                 tconfig = yaml.safe_load(f)
             image_name = tconfig.get("name", spec.dir)
             return f"{image_name}:{tag}"
@@ -387,8 +456,10 @@ def build_all(
         name = spec.name  # type: ignore[attr-defined]
         tesseract_path = cfg.tesseract_dir / spec.dir
         t0 = time.monotonic()
+        # A bare `tesseract` on PATH can be Tesseract OCR.
+        cli = [sys.executable, "-m", "tesseract_core.sdk.cli"]
         r = subprocess.run(
-            ["tesseract", "build", "--tag", tag, str(tesseract_path)],
+            [*cli, "build", "--tag", tag, str(tesseract_path)],
             capture_output=True,
             text=True,
             check=False,
@@ -466,7 +537,7 @@ def image_tags_no_build(cfg: Problem) -> dict[str, str]:
         else:
             config_path = cfg.tesseract_dir / spec.dir / "tesseract_config.yaml"
             if config_path.exists():
-                with open(config_path) as f:
+                with open(config_path, encoding="utf-8") as f:
                     tconfig = yaml.safe_load(f)
                 image_name = tconfig.get("name", spec.dir)
                 tags[name] = f"{image_name}:latest"
@@ -504,6 +575,34 @@ def _experiment_already_complete(suite_dir: object, name: str) -> bool:
         return True
     subdirs = [p for p in exp_dir.iterdir() if p.is_dir()]
     return bool(subdirs and all((p / "result.json").exists() for p in subdirs))
+
+
+def _has_cells_to_rerun(exp_key: str) -> bool:
+    """Whether an active ``--only`` filter selects a cell of *exp_key*."""
+    from .cell_filter import get_active
+
+    active = get_active()
+    return bool(active) and any(key == exp_key for key, _ in active)
+
+
+def plot_keys(names: list[str], plot_fns: dict) -> list[str]:
+    """The ``plot_fns`` keys that draw *names*, in order and each once.
+
+    An experiment that fans out (``agreement`` with one run per IC) runs as
+    ``agreement/tgv``, ``agreement/multimode``, …, but its plot is registered
+    under ``agreement``, so a name falls back to its closest registered
+    parent. A name with no plot of its own or of a parent is kept as is.
+    """
+    keys: list[str] = []
+    for name in names:
+        key = name
+        while key not in plot_fns and "/" in key:
+            key = key.rpartition("/")[0]
+        if key not in plot_fns:
+            key = name
+        if key not in keys:
+            keys.append(key)
+    return keys
 
 
 def run_suite(
@@ -562,8 +661,10 @@ def run_suite(
             )
             continue
         print_rule(f"experiment: {name} [{ei}/{n_experiments}]")
-        if skip_completed and _experiment_already_complete(
-            suite_dir, f"{name}{suffix}"
+        if (
+            skip_completed
+            and _experiment_already_complete(suite_dir, f"{name}{suffix}")
+            and not _has_cells_to_rerun(f"{suite_name}/{name}")
         ):
             print_skip(f"{name}: existing results found — re-use under --continue")
             results[name] = {"status": "skipped_continue"}
@@ -599,8 +700,8 @@ def run_suite(
         except Exception:
             _plot_cfg = cfg
         # Regular per-experiment plots: only fire when the matching experiment ran.
-        for name in to_run:
-            if name in plot_fns and name in results:
+        for name in plot_keys([n for n in to_run if n in results], plot_fns):
+            if name in plot_fns:
                 try:
                     plot_fns[name](_plot_cfg, suffix=suffix)
                 except Exception as exc:
@@ -787,6 +888,25 @@ def solver_sweep(
 # ── GPU pool dispatch ─────────────────────────────────────────────────────────
 
 
+@functools.cache
+def _serial_vram_device() -> int | None:
+    """The GPU whose memory a serial run samples, when no ``--gpus`` pins one.
+
+    Serial containers see every GPU. With exactly one visible, that is the
+    device the solver uses. With several, a solver may use any of them, so
+    none is sampled and VRAM goes unrecorded; warn once instead.
+    """
+    n = gpu_count()
+    if n == 1:
+        return 0
+    if n > 1:
+        print_warn(
+            f"{n} GPUs visible and none chosen: VRAM is not recorded in serial "
+            "runs. Pass --gpus to pin each solver to one GPU."
+        )
+    return None
+
+
 def run_with_gpu_pool(
     solver_names: list[str],
     tags: dict[str, str],
@@ -796,7 +916,8 @@ def run_with_gpu_pool(
 ) -> None:
     """Open one Tesseract per solver and call fn(name, t).
 
-    When gpu_ids is None, runs serially with gpus=["all"] (all GPUs available).
+    When gpu_ids is None, runs serially with gpus=["all"] (all GPUs available)
+    and records VRAM on the GPU :func:`_serial_vram_device` picks.
     When gpu_ids is [] (empty list), runs serially with gpus=None (CPU-only mode,
     no GPU flags — for --gpus none / CPU-only hosts).
     When gpu_ids is given (non-empty), runs solvers in parallel; each container
@@ -832,9 +953,10 @@ def run_with_gpu_pool(
         # gpu_ids=None  → no --gpus flag, use all GPUs (gpus=["all"])
         # gpu_ids=[]    → --gpus none/cpu, CPU-only host (gpus=None, no GPU flags)
         _gpus = None if gpu_ids == [] else ["all"]
+        _gpu_id = None if gpu_ids == [] else _serial_vram_device()
         for name in solver_names:
             _tl.image_tag = tags[name]
-            _tl.gpu_id = None  # all GPUs available
+            _tl.gpu_id = _gpu_id
             try:
                 with _tracked_tesseract(tags[name], _gpus, _NO_HC) as t:
                     fn(name, t)
@@ -873,6 +995,13 @@ def run_with_gpu_pool(
 # ── Solver execution ──────────────────────────────────────────────────────────
 
 
+def nonfinite_counts(arr: jax.Array) -> str:
+    """Summarize the NaN/Inf entries of *arr* for a failure message."""
+    n_nan = int(jnp.sum(jnp.isnan(arr)))
+    n_inf = int(jnp.sum(jnp.isinf(arr)))
+    return f"{n_nan} NaN, {n_inf} Inf of {jnp.size(arr)} values"
+
+
 def safe_apply(t: Tesseract, inputs: dict, output_key: str) -> jax.Array | None:
     """Forward pass with exception handling and finiteness check.
 
@@ -891,16 +1020,16 @@ def safe_apply(t: Tesseract, inputs: dict, output_key: str) -> jax.Array | None:
     Each call overwrites the previous thread's last error; callers that
     interleave multiple ``safe_apply`` invocations should read the error
     immediately after each failure. The same convention applies to
-    :func:`safe_apply_with_extras`.
+    :func:`safe_apply_with_state`.
     """
-    arr, _, _ = safe_apply_with_extras(t, inputs, output_key, [], [])
+    arr, _ = safe_apply_with_state(t, inputs, output_key)
     return arr
 
 
 def get_last_apply_error() -> str | None:
     """Return the last :func:`safe_apply` failure message for this thread.
 
-    Returns ``None`` if no :func:`safe_apply` / :func:`safe_apply_with_extras`
+    Returns ``None`` if no :func:`safe_apply` / :func:`safe_apply_with_state`
     call has failed on this thread, or if a successful call has overwritten
     the slot.
     """
@@ -916,23 +1045,26 @@ def _apply_tesseract_with_deadline(t: Tesseract, inputs: dict):
     return apply_tesseract(t, inputs)
 
 
-def safe_apply_with_extras(
+def safe_apply_with_state(
     t: Tesseract,
     inputs: dict,
     output_key: str,
-    extra_scalar_keys: list[str],
     state_keys: list[str] | None = None,
-) -> tuple[jax.Array | None, dict[str, float], dict[str, jax.Array]]:
-    """Forward pass returning (primary array, scalar extras, array state).
+    require_finite: bool = True,
+) -> tuple[jax.Array | None, dict[str, jax.Array]]:
+    """Forward pass returning (primary array, further output arrays).
 
-    extra_scalar_keys: output keys to extract as floats (e.g. potential_energy).
-    state_keys:        output keys to return as arrays for state threading
-                       (e.g. velocities for chunked MD stability runs).
+    state_keys: output keys to return as arrays alongside the primary one
+                (e.g. the pressure and body force of an obstacle run).
+    require_finite: treat a non-finite primary array as a failure. Callers
+                that score parts of the array on their own (e.g. the frames
+                of a trajectory) pass False.
 
-    Returns (None, {}, {}) on failure.
+    Returns (None, {}) on failure.
     """
     if state_keys is None:
         state_keys = []
+    _tl.last_apply_error = None
     try:
         out = _apply_tesseract_with_deadline(t, inputs)
         if output_key not in out:
@@ -943,23 +1075,19 @@ def safe_apply_with_extras(
             )
             print_warn(f"apply failed: {error_msg}")
             _tl.last_apply_error = error_msg
-            return None, {}, {}
+            return None, {}
         arr = out[output_key]
-        if not jnp.all(jnp.isfinite(arr)):
-            return None, {}, {}
-        extras = {}
-        for k in extra_scalar_keys:
-            if k in out and out[k] is not None:
-                # Tesseracts return scalar outputs as either a Python scalar or a
-                # shape-(1,) array (e.g. drag); flatten so float() never sees a
-                # multi-element array.
-                v = float(jnp.asarray(out[k]).flatten()[0])
-                if jnp.isfinite(v):
-                    extras[k] = v
+        if require_finite and not jnp.all(jnp.isfinite(arr)):
+            error_msg = (
+                f"solver output {output_key!r} is not finite ({nonfinite_counts(arr)})"
+            )
+            print_warn(f"apply failed: {error_msg}")
+            _tl.last_apply_error = error_msg
+            return None, {}
         state = {
             k: jnp.array(out[k]) for k in state_keys if k in out and out[k] is not None
         }
-        return arr, extras, state
+        return arr, state
     except Exception as exc:
         _exc_name = type(exc).__name__
         if isinstance(exc, TimeoutError):
@@ -971,4 +1099,4 @@ def safe_apply_with_extras(
             error_msg = f"{_exc_name}: {exc}"
         print_warn(f"apply failed: {error_msg}")
         _tl.last_apply_error = error_msg
-        return None, {}, {}
+        return None, {}

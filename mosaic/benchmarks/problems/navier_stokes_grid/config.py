@@ -5,14 +5,15 @@
 
 The problem definition is split across these modules:
 
-- :mod:`.ics`          — IC generators and the ``_tgv_analytic`` reference.
+- :mod:`.ics`          — IC generators and the analytic TGV solution and gradient.
 - :mod:`.physics`      — input factory (``make_inputs``); ``DIAGNOSTICS`` is
                          re-exported from
                          :mod:`mosaic.benchmarks.problems.shared.diagnostics`.
+- :mod:`.cylinder`     — the DFG 2D-1 channel: geometry, ``forward/cylinder``
+                         kernel and its status checks.
 - :mod:`.optimization` — drag-minimisation runner.
 - :mod:`.plots`        — per-experiment plot fns wired in below.
 - :mod:`.exclusions`   — per-(solver, experiment) opt-outs.
-- :mod:`.extras`       — cross-experiment aggregator plots.
 
 This module performs solver discovery, the canonical :class:`Problem`
 assembly, and the per-suite ``problem.add_experiment(...)`` calls with
@@ -30,11 +31,13 @@ from mosaic.benchmarks.core.config import (
 )
 from mosaic.benchmarks.core.status_checks import (
     max_error,
+    max_final_peer_dev,
     max_final_ratio,
     max_peer_k,
     max_rel_err,
     median_k,
     min_cosine,
+    min_order,
     rel_err_peer_outlier,
 )
 from mosaic.benchmarks.core.utils import l2_error_rel
@@ -43,8 +46,11 @@ from mosaic.benchmarks.problems.shared.cost import (
     temporal_cost,
     vjp_cost,
 )
+from mosaic.benchmarks.problems.shared.diagnostics import project_divergence_free
 from mosaic.benchmarks.problems.shared.forward import agreement, physical_laws
 from mosaic.benchmarks.problems.shared.gradient import (
+    analytic_check,
+    analytic_param_check,
     fd_check,
     jacobian_svd,
     param_sweep,
@@ -56,6 +62,7 @@ from mosaic.benchmarks.problems.shared.plots.forward import (
     plot_physical_laws,
 )
 from mosaic.benchmarks.problems.shared.plots.gradient import (
+    plot_analytic_check,
     plot_fd_check,
     plot_horizon_sweep,
     plot_jacobian_svd_comparison,
@@ -64,25 +71,29 @@ from mosaic.benchmarks.problems.shared.plots.gradient import (
 from mosaic.benchmarks.problems.shared.plots.ics import plot_ic
 from mosaic.benchmarks.problems.shared.plots.solver_styles import apply_styles
 
+from . import chain, cylinder, kolmogorov
 from .exclusions import register as _register_exclusions
-from .ics import _flat_inflow, _multimode, _tgv, _tgv_analytic, _uniform_flow
+from .ics import (
+    _multimode,
+    _tgv,
+    _tgv_analytic,
+    _tgv_analytic_dJ_dnu,
+    _tgv_analytic_grad,
+)
 from .optimization import drag_opt
 from .physics import DIAGNOSTICS, make_inputs
-from .plots import plot_drag_opt
+from .plots import plot_drag_opt, plot_kolmogorov
 
 _TESSERACT_SLUG = "navier-stokes-grid"
 
 
 # ── Solver registry ──────────────────────────────────────────────────────────
 # Per-solver fields (name, scheme, color, AD strategy, …) live in each
-# tesseract's ``tesseract_config.yaml`` under ``metadata.mosaic``.
+# tesseract's ``mosaic.yaml``.
 # Only per-(solver, problem) overrides (input_overrides / exclusions) are
 # applied here.
 
 _SOLVERS: dict[str, SolverSpec] = discover_solvers(_TESSERACT_SLUG)
-
-# Exponax is a 3D-only spectral solver; exclude it from the 2D suite.
-_SOLVERS.pop("exponax", None)
 
 # Plot styling lives in mosaic.benchmarks.problems.shared.plots.solver_styles, not in YAML.
 apply_styles(_SOLVERS)
@@ -98,25 +109,23 @@ _SOLVERS["jax_cfd"].input_overrides = {
 
 problem = Problem(
     name="ns-grid",
-    category_label="Navier–Stokes (Grid)",
+    category_label="Navier–Stokes (grid)",
     description=(
-        "**Fluid flow in 2D.** We simulate an incompressible fluid (think of stirred "
-        "water) and differentiate through the simulation. The headline question is "
-        "whether each solver returns a trustworthy gradient as the flow becomes chaotic.\n\n"
-        "Formally, we solve the 2D incompressible Navier–Stokes equations "
+        "**Incompressible fluid flow in 2D.** We solve and differentiate through "
+        "the 2D incompressible Navier–Stokes equations "
         "$\\partial_t \\mathbf{u} + (\\mathbf{u}\\cdot\\nabla)\\mathbf{u} "
         "= -\\nabla p + \\nu\\,\\nabla^2\\mathbf{u}$, $\\nabla\\cdot\\mathbf{u}=0$, "
-        "with the kinematic viscosity $\\nu$ as the primary control parameter. The "
-        "nonlinear advection term $\\nabla\\cdot(\\mathbf{u}\\otimes\\mathbf{u})$ "
-        "transfers energy across scales; at low $\\nu$ the flow develops turbulent "
-        "cascades and a positive Lyapunov exponent, so long-horizon gradients grow "
-        "exponentially sensitive to perturbations. This is the regime where "
-        "backprop-through-simulation is hardest."
+        "with the kinematic viscosity $\\nu$ as the primary control parameter. "
+        "The problem has three setups: "
+        "a doubly periodic box, a channel flow past a cylinder, and a forced "
+        "Kolmogorov flow."
     ),
+    # The channel past a cylinder has boundary conditions of its own, which its
+    # results page shows instead (``SETUP_BCS`` in docs/scripts/generate_results.py).
     bc_description=(
-        "Doubly-periodic square domain $[0, 2\\pi]^2$ (the flow wraps around at every "
-        "edge). Incompressibility $\\nabla\\cdot\\mathbf{u}=0$ is enforced by a "
-        "pressure projection at each time step. No walls or inflow/outflow boundaries."
+        "Doubly periodic square domain $[0, 2\\pi]^2$ (the flow wraps around at every "
+        "edge), with incompressibility $\\nabla\\cdot\\mathbf{u}=0$ enforced by a "
+        "pressure projection at each time step."
     ),
     tesseract_dir=_TESSERACT_SLUG,
     output_key="result",
@@ -161,24 +170,24 @@ problem.add_ic(
     plot=plot_ic,
 )
 problem.add_ic(
-    "uniform",
-    fn=_uniform_flow,
+    "rest",
+    fn=kolmogorov.rest,
     description=(
-        "Uniform rightward flow $u=(U, 0)$ — background flow for cylinder-wake "
-        "(Kármán vortex street) experiments. Obstacle specified separately via "
-        "the physics.obstacle field."
+        "The fluid at rest. A constant body force then drives the laminar "
+        "Kolmogorov transient, which has a closed form."
     ),
-    plot_params={"N": 64, "U": 1.0},
+    plot_params={"N": 64},
     plot=plot_ic,
 )
 problem.add_ic(
-    "flat_inflow",
-    fn=_flat_inflow,
+    "dfg_inflow",
+    fn=cylinder.inflow_profile,
     description=(
-        "Flat 1-D inlet velocity profile $u_x(y) = U$, shape (N,). "
-        "Starting point for inflow-profile drag-optimisation experiments."
+        "Parabolic inlet profile $u_x(y) = 4 U_m y (H - y) / H^2$ of the DFG 2D-1 "
+        "channel ($U_m = 0.3$, $H = 0.41$), shape (ny,). The inflow of the cylinder "
+        "experiments, and the starting point of the drag optimization."
     ),
-    plot_params={"N": 64, "U": 0.5},
+    plot_params={"resolution": 20},
     plot=plot_ic,
 )
 
@@ -190,18 +199,25 @@ problem.add_experiment(
     "forward/baseline",
     agreement,
     plot_description=(
-        "Relative error vs grid resolution $N$ at steps=1; validates single-step forward"
-        " accuracy across solvers."
+        "Relative error vs grid resolution $N$ against the analytic TGV solution at"
+        " $t=1.28$, refining space and time together at a fixed CFL number. The"
+        " legend gives each solver's observed order of accuracy $p$."
     ),
     ic={"name": "tgv", "seed": 0},
     physics={
         "N": [16, 32, 64, 128],
         "nu": 0.05,
+        # dt and steps apply at N=128. Coarser grids take fewer, larger steps
+        # to the same end time (CFL ≈ 0.2).
         "dt": 0.01,
-        "steps": 1,
-        "lbm_N_base": 64,
+        "steps": 128,
+        "cfl_N_base": 128,
     },
     plot=plot_agreement,
+    # Space and time are refined together, so a scheme that is first order in
+    # time (implicit Euler: OpenFOAM, PICT) converges at order 1. The check
+    # catches error floors and non-convergence, not first-order schemes.
+    status_check=[median_k(3.0), max_error(0.5), min_order(0.8)],
 )
 problem.add_experiment(
     "forward/agreement",
@@ -265,26 +281,88 @@ problem.add_experiment(
 )
 problem.add_experiment(
     "forward/cylinder",
+    cylinder.cylinder,
+    plot_description=(
+        "Steady flow past a cylinder in a channel (Schäfer–Turek DFG 2D-1, Re = 20)"
+        " at 10 and 20 cells per diameter. Each solver's drag coefficient at 20 is"
+        " scored against the reference Cd = 5.5795. The pressure difference across"
+        " the cylinder (reference 0.1175) and the lift coefficient are also reported."
+        " The vorticity fields are for visual comparison."
+    ),
+    ic={"name": "dfg_inflow", "seed": 0},
+    # 40 cells per diameter is left out of the routine run because it is not
+    # scored. At PhiFlow's earlier channel CG tolerance of 1e-5 (before #308) it
+    # cost PhiFlow ~1000 s on an A100, past the per-call timeout on a T4.
+    # Checked locally, it gives Cd = 5.5791 (OpenFOAM), 5.647 (XLB) and
+    # 5.471 (PhiFlow).
+    physics={"resolution": [10, 20]},
+    plot=plot_forward_fields,
+    # Scored against the literature rather than against peers, since a
+    # body-fitted and a staircase solver legitimately differ by a few percent on
+    # the same grid. A first-order staircase finite-volume solver is 4.3%, 2.2%
+    # and 1.0% below the reference at 10, 20 and 40 cells per diameter, and
+    # body-fitted methods are expected within about 1% at 20, so 5% at 20
+    # accepts both. A Cd still drifting by more than 0.1% between the last two
+    # averaging windows is not at steady state.
+    status_check=[
+        cylinder.max_cd_err(0.05, resolution=20),
+        cylinder.max_cd_drift(1e-3),
+    ],
+)
+problem.add_experiment(
+    "forward/kolmogorov_laminar",
     agreement,
     plot_description=(
-        "Vorticity snapshots and kinetic-energy evolution vs time for each solver"
-        " across a sweep of viscosities."
+        "Relative error vs grid resolution $N$ of the flow that the Kolmogorov"
+        " force $(A\\sin(\\kappa y), 0)$, $\\kappa = 4$, drives from rest"
+        " against linear drag, at $t = 2$. The flow stays a shear flow, so it has"
+        " the exact solution $u = (A/\\lambda)(1 - e^{-\\lambda t})"
+        " \\sin(\\kappa y)$ with $\\lambda = \\nu\\kappa^2 + \\alpha$. The"
+        " timestep is small enough that the error is the spatial one."
     ),
-    ic={"name": "uniform", "seed": 0},
+    ic={"name": "rest", "seed": 0},
     physics={
-        "N": 64,
-        "dt": 0.01,
-        "steps": 500,
-        "obstacle": {
-            "shape": "cylinder",
-            "center": [0.5, 0.5],
-            "radius": 0.1,
-        },
-        "nu": [0.05, 0.02, 0.01, 0.005],
+        "N": [32, 64, 128],
+        "nu": 0.05,
+        "dt": 0.002,
+        "steps": 1000,
+        **kolmogorov.FORCING_PHYSICS,
     },
-    reference_solver="openfoam",
-    plot=plot_forward_fields,
-    status_check=[median_k(50.0), max_error(0.5)],
+    reference=kolmogorov.laminar_reference,
+    plot=plot_agreement,
+    # A second-order scheme misses this mode by about (κh)²/12 in its
+    # diffusion rate, 1.3% at N = 64, while a wrong 2π/L factor, a flipped
+    # sign or a force half a cell off (a phase error of κh/2) cost 20% or
+    # more. A 5% bound at N = 64 separates the two, and min_order covers the
+    # rest of the sweep. Both bounds come from the exact solution, not from
+    # the peers.
+    status_check=[max_error(0.05, at=64), min_order(0.8)],
+)
+problem.add_experiment(
+    "forward/kolmogorov",
+    kolmogorov.forward,
+    plot_description=(
+        "Each solver on 32² to 256² grids against a converged Exponax run at"
+        " 1024², from three turbulent states of the Kolmogorov flow at"
+        " ν = 2·10⁻³. Every grid runs at the CFL number of 64² with dt = 0.01"
+        " and is scored on the 64² grid. Relative error at t = 4 against the"
+        " wall time of one time unit, and relative error per time on each"
+        " grid, as medians over the states."
+    ),
+    physics={
+        "N": kolmogorov.COARSE_N,
+        "dt": kolmogorov.COARSE_DT,
+        "grids": list(kolmogorov.FORWARD_GRIDS),
+        "nu": kolmogorov.VISCOSITY,
+        **kolmogorov.FORCING_PHYSICS,
+    },
+    reference=kolmogorov.generate_ground_truth,
+    plot=plot_kolmogorov,
+    # Space and time are refined together, so a consistent scheme converges
+    # at order 1 or more, as on forward/baseline. A bound of 0.8 catches error
+    # floors and non-convergence. It comes from the scheme's consistency, not
+    # from the peers.
+    status_check=[kolmogorov.min_refinement_order(0.8)],
 )
 # Cost
 problem.add_experiment(
@@ -343,6 +421,88 @@ problem.add_experiment(
         max_rel_err(1e-3),
         rel_err_peer_outlier(50.0),
     ],
+)
+problem.add_experiment(
+    "gradient/chain_fd_check",
+    chain.chain_fd_check,
+    plot_description=(
+        "Finite-difference check of the gradient of a loss on 16 chained solver"
+        " calls of 0.1 time units each, on the Kolmogorov flow at 64² and"
+        " dt = 0.01, from a turbulent state of its ground truth plus a 1%"
+        " divergence-free offset. The loss is the mean relative squared"
+        " distance to the solver's chain from that state, as in training"
+        " through a solver, so its cotangents are far smaller than those of"
+        " the single-call checks. Error and 1 − cos against ε, over 8"
+        " divergence-free directions."
+    ),
+    physics={
+        "N": kolmogorov.COARSE_N,
+        "dt": kolmogorov.COARSE_DT,
+        "steps": 10,
+        "intervals": 16,
+        "offset": 0.01,
+        "nu": kolmogorov.VISCOSITY,
+        **kolmogorov.FORCING_PHYSICS,
+    },
+    fd={"eps_values": [1e0, 1e-1, 1e-2], "n_dirs": 8},
+    plot=plot_fd_check,
+    # The finite differences run the solver in float32, so even an exact VJP
+    # meets them only to the rounding and truncation error of the difference
+    # quotient. On the A100, the best ε gives median errors of order 1e-4 to
+    # 1e-3 for the solvers whose VJP is linear in the cotangent, with cosines
+    # above 0.9999. A VJP whose adjoint solves stop at an absolute tolerance
+    # is off by tens of percent, with a cosine near 0.5. Both bounds sit at
+    # least a factor of five from either side.
+    status_check=[
+        min_cosine(0.99),
+        max_rel_err(1e-2),
+        rel_err_peer_outlier(50.0),
+    ],
+)
+problem.add_experiment(
+    "gradient/analytic_check",
+    analytic_check,
+    plot_description=(
+        "Relative error and 1 − cosine of each solver's gradient of"
+        " $J = \\sum \\lvert\\mathbf{u}(T)\\rvert^2$ with respect to the TGV"
+        " initial field, against the exact gradient"
+        " $\\nabla J = 2 e^{-4\\nu T}\\,\\mathbf{u}_0$. The closed form holds for"
+        " divergence-free perturbations, so each gradient is compared after"
+        " projecting out its curl-free part. There is no finite-difference step to"
+        " tune, but the error includes the forward discretization error."
+    ),
+    ic={"name": "tgv", "seed": 0},
+    # At N=16, jax-cfd and PhiFlow lose 7% of the gradient to averaging the
+    # collocated field onto their staggered grid and back. That scales the TGV
+    # mode by cos²(dx/2), and the gradient picks the factor up twice. At N=32
+    # it is 2%, which leaves room to see errors in the gradient itself.
+    physics={"N": 32, "dt": 0.05, "steps": 20, "nu": [0.001, 0.005, 0.01, 0.02, 0.05]},
+    reference=_tgv_analytic_grad,
+    project=project_divergence_free,
+    plot=plot_analytic_check,
+    # Provisional. In-process CPU runs at N=32 and nu = 0.01 gave errors of
+    # 0.019 (jax-cfd, PhiFlow), 0.005 (Warp-NS) and 0.035 (XLB). INS.jl and
+    # PICT have not been measured.
+    status_check=[median_k(3.0), max_error(0.1)],
+)
+problem.add_experiment(
+    "gradient/analytic_check_nu",
+    analytic_param_check,
+    plot_description=(
+        "Relative error of each solver's derivative of"
+        " $J = \\sum \\lvert\\mathbf{u}(T)\\rvert^2$ with respect to the viscosity"
+        " for the TGV, against the exact $dJ/d\\nu = -4T\\,J$ with"
+        " $J = e^{-4\\nu T} \\sum \\lvert\\mathbf{u}_0\\rvert^2$ on the grid."
+        " The error includes the forward discretization error."
+    ),
+    ic={"name": "tgv", "seed": 0},
+    physics={"N": 32, "dt": 0.05, "steps": 20, "nu": [0.001, 0.005, 0.01, 0.02, 0.05]},
+    wrt="viscosity",
+    reference=_tgv_analytic_dJ_dnu,
+    plot=plot_analytic_check,
+    # Provisional: the same thresholds as gradient/analytic_check, which this
+    # check has not been run against on every solver yet.
+    status_check=[median_k(3.0), max_error(0.1)],
 )
 problem.add_experiment(
     "gradient/param_sweep",
@@ -408,43 +568,32 @@ problem.add_experiment(
     "optimization/drag_opt",
     drag_opt,
     plot_description=(
-        "Drag convergence curves per solver, optimised vs initial inflow profiles,"
-        " and final drag coefficient comparison."
+        "Drag minimization over the inlet profile of the DFG 2D-1 channel at a"
+        " fixed flow rate: drag coefficient per iteration, optimized vs initial"
+        " inflow profiles, and the flow fields before and after."
     ),
-    ic={"name": "flat_inflow", "seed": 0},
-    physics={
-        # Re = U·D/ν = 0.5·0.1/0.0025 = 20
-        # N=32 used (not 64): IBM hard-masking in jax-cfd causes pressure
-        # projection divergence at N=64 (discontinuity at obstacle boundary
-        # overwhelms the periodic Poisson solve at step ~20).
-        # steps=200 (was 400): at dt=0.02 with U_mean=0.5 in a unit domain,
-        # one flow-through is ~100 steps. 200 steps = 2 flow-throughs, with
-        # the drag tail-window mean averaging over the last 100 steps — long
-        # enough to wash out residual transients at Re=20 (no vortex
-        # shedding). Halves the forward/backward solver wall per opt iter.
-        "N": 32,
-        "nu": 0.0025,
-        "dt": 0.02,
-        "steps": 200,
-        "domain_extent": 1.0,
-        "U_mean": 0.5,
-        "obstacle": {
-            "shape": "cylinder",
-            "center": [0.5, 0.5],
-            "radius": 0.05,
-        },
-    },
+    ic={"name": "dfg_inflow", "seed": 0},
+    # Every iteration backpropagates through the whole run, so the run is kept
+    # small, at 10 cells per diameter and t_end = 4. By then Cd is within 0.1% of
+    # its steady value at this resolution.
+    physics={"resolution": 10, "t_end": 4.0},
+    # Stop once Cd has not dropped by 0.1% in 10 iterations. Adam keeps
+    # nudging a plateaued Cd by a few 1e-4, which would otherwise count as
+    # progress until max_iters. XLB's descent gains 1% or more per 10
+    # iterations until it flattens out near iteration 45.
     optim={
-        "lr": 5e-4,
-        # max_iters=250 keeps the GPU runner under the 6h CI budget; Adam
-        # doesn't converge within either budget here, so 250 just truncates a
-        # non-converging tail.
-        "max_iters": 250,
-        "patience": 50,
-        "flow_penalty_weight": 50.0,
-        "snap_interval": 20,
+        "lr": 1e-2,
+        "max_iters": 100,
+        "patience": 10,
+        "min_rel_improvement": 1e-3,
+        "snap_interval": 10,
     },
     plot=plot_drag_opt,
+    # Provisional thresholds, to be confirmed on the full solver set. XLB
+    # plateaus at Cd / Cd₀ = 0.53 after ~45 iterations, so 0.7 asks for at
+    # least a 30% reduction. The spread between solvers' optima is not yet
+    # known.
+    status_check=[max_final_ratio(0.7), max_final_peer_dev(0.3)],
 )
 # Bonus plot (not paired with an experiment).
 problem.add_extra_plot(

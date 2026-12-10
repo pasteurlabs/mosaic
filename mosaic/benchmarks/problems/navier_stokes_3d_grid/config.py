@@ -12,7 +12,6 @@ The problem definition is split across these modules:
 - :mod:`.optimization` — IC-recovery runner.
 - :mod:`.plots`        — per-experiment plot fns wired in below.
 - :mod:`.exclusions`   — per-(solver, experiment) opt-outs.
-- :mod:`.extras`       — cross-experiment aggregator plots.
 
 This module performs solver discovery, the canonical :class:`Problem`
 assembly, and the per-suite ``problem.add_experiment(...)`` calls with
@@ -34,6 +33,7 @@ from mosaic.benchmarks.core.status_checks import (
     max_rel_err,
     median_k,
     min_cosine,
+    min_order,
     rel_err_peer_outlier,
 )
 from mosaic.benchmarks.core.utils import l2_error_rel
@@ -55,13 +55,13 @@ from mosaic.benchmarks.problems.shared.plots.forward import (
 )
 from mosaic.benchmarks.problems.shared.plots.gradient import (
     plot_fd_check,
+    plot_horizon_sweep_limits,
     plot_jacobian_svd_comparison,
 )
 from mosaic.benchmarks.problems.shared.plots.ics import plot_ic
 from mosaic.benchmarks.problems.shared.plots.solver_styles import apply_styles
 
 from .exclusions import register as _register_exclusions
-from .extras import _plot_horizon_sweep_limits
 from .ics import _abc_flow, _rand_div_free_3d, _tgv3d, _tgv3d_analytic
 from .optimization import recovery
 from .physics import DIAGNOSTICS, make_inputs
@@ -74,13 +74,14 @@ _TESSERACT_SLUG = "navier-stokes-grid"
 
 _SOLVERS: dict[str, SolverSpec] = discover_solvers(_TESSERACT_SLUG)
 
-# JAX-CFD is a 2D-only solver (spectral pressure solve doesn't generalise to
-# the 3D periodic-box benchmark configuration); drop it from the 3D suite.
-_SOLVERS.pop("jax_cfd", None)
-
 apply_styles(_SOLVERS)
 
 # ── Per-(solver, problem) overrides ──────────────────────────────────────────
+
+_SOLVERS["jax_cfd"].input_overrides = {
+    "density": jnp.array([1.0], dtype=jnp.float32),
+    "inner_steps": 1,
+}
 
 _SOLVERS["exponax"].input_overrides = {
     "drag": jnp.array([0.0], dtype=jnp.float32),
@@ -93,9 +94,11 @@ _SOLVERS["exponax"].input_overrides = {
 
 # ── Shared run-lists ─────────────────────────────────────────────────────────
 
-_COST_BASE_PHYS = {"nu": 0.01, "dt": 0.01, "lbm_N_base": 16}
-_COST_N_VALUES = [16, 32, 48, 64]
-_COST_STEPS_VALUES = [10, 50, 100]
+_COST_BASE_PHYS = {"nu": 0.01, "dt": 0.01}
+# The largest sizes go past where solvers ran out of memory on 16 GB GPUs, so
+# that the memory limit can also show on an 80 GB GPU.
+_COST_N_VALUES = [16, 32, 48, 64, 96, 128]
+_COST_STEPS_VALUES = [10, 50, 100, 500, 1000, 2000]
 _COST_REF_N = 48
 _COST_REF_STEPS = 50
 _COST_TRIALS = {"n_trials": 3}
@@ -105,7 +108,7 @@ _COST_TRIALS = {"n_trials": 3}
 
 problem = Problem(
     name="ns-3d-grid",
-    category_label="Navier–Stokes (Grid)",
+    category_label="Navier–Stokes (grid)",
     description=(
         "**Fluid flow in 3D.** The 3D counterpart of the 2D fluid problem, and the "
         "harder stress test for differentiable simulation: real turbulence lives in 3D, "
@@ -115,12 +118,12 @@ problem = Problem(
         "= -\\nabla p + \\nu\\,\\nabla^2\\mathbf{u}$, $\\nabla\\cdot\\mathbf{u}=0$, "
         "with viscosity $\\nu$ as the primary control parameter. Unlike 2D, the 3D "
         "equations admit *vortex stretching*, which amplifies vorticity and brings on "
-        "chaos far sooner: the chaos horizon is $T^\\ast \\approx 8\\text{–}16$ s versus "
-        "$T^\\ast > 64$ s in 2D (at $\\nu=10^{-3}$, $N=16$). As a result gradient norms "
+        "chaos far sooner. The chaos horizon is $T^\\ast \\approx 8\\text{–}16$ versus "
+        "$T^\\ast > 64$ in 2D (at $\\nu=10^{-3}$, $N=16$). As a result gradient norms "
         "*grow* along the rollout here rather than decaying as they do in 2D."
     ),
     bc_description=(
-        "Triply-periodic cubic domain $[0, 2\\pi]^3$ (the flow wraps around on all "
+        "Triply periodic cubic domain $[0, 2\\pi]^3$ (the flow wraps around on all "
         "three axes). Incompressibility $\\nabla\\cdot\\mathbf{u}=0$ is enforced by a "
         "pressure projection at each time step. No walls or inflow/outflow boundaries."
     ),
@@ -137,7 +140,6 @@ problem = Problem(
         # want calibrating per problem before they are added here.
         "forward": [median_k(3.0)],
         "cost": [max_peer_k(20.0)],
-        "gradient/fd_check": [min_cosine(0.99), rel_err_peer_outlier(50.0)],
         # Suite-level default, applies to every `optimization/*` experiment.
         "optimization": [max_final_ratio(0.5)],
     },
@@ -190,12 +192,25 @@ problem.add_experiment(
     "forward/baseline",
     agreement,
     plot_description=(
-        "Relative error vs grid resolution N at steps=1; validates single-step forward"
-        " accuracy across 3D solvers."
+        "Relative error vs grid resolution N against a converged spectral reference"
+        " at t=1.28, refining space and time together at a fixed CFL number. The"
+        " legend gives each solver's observed order of accuracy p."
     ),
     ic={"name": "tgv3d", "seed": 0},
-    physics={"N": [8, 16, 32], "nu": 0.05, "dt": 0.01, "steps": 1},
+    physics={
+        "N": [8, 16, 32],
+        "nu": 0.05,
+        # dt and steps apply at N=32. Coarser grids take fewer, larger steps
+        # to the same end time (CFL ≈ 0.2).
+        "dt": 0.04,
+        "steps": 32,
+        "cfl_N_base": 32,
+    },
     plot=plot_agreement,
+    # Space and time are refined together, so a scheme that is first order in
+    # time (implicit Euler: OpenFOAM, PICT) converges at order 1. The check
+    # catches error floors and non-convergence, not first-order schemes.
+    status_check=[median_k(3.0), min_order(0.8)],
 )
 problem.add_experiment(
     "forward/agreement",
@@ -204,7 +219,10 @@ problem.add_experiment(
         "3D velocity magnitude fields and kinetic energy spectra per solver, swept over"
         " viscosity \u03bd, compared against a converged spectral reference. (The 3D TGV"
         " initial condition is not advection-free, so the linearized analytic decay is"
-        " only a short-horizon consistency check, not an accuracy reference.)"
+        " only a short-horizon consistency check, not an accuracy reference.) The"
+        " reference is an Exponax run at N=64, spectrally truncated to N=16."
+        " Exponax's low error here, and its top place in the forward ranking,"
+        " therefore largely measure agreement with its own higher-resolution solution."
     ),
     ic={"name": "tgv3d", "seed": 0},
     physics={
@@ -212,7 +230,6 @@ problem.add_experiment(
         "nu": [0.001, 0.01, 0.05],
         "dt": 0.01,
         "steps": 50,
-        "lbm_N_base": 16,
     },
     plot=plot_agreement,
 )
@@ -233,7 +250,6 @@ problem.add_experiment(
                 "nu": 0.05,
                 "dt": 0.01,
                 "steps": 20,
-                "lbm_N_base": 16,
             },
         },
         {
@@ -244,7 +260,6 @@ problem.add_experiment(
                 "dt": 0.01,
                 "steps": [5, 10, 20, 50],
                 "N": 16,
-                "lbm_N_base": 16,
             },
         },
         {
@@ -255,7 +270,6 @@ problem.add_experiment(
                 "dt": 0.01,
                 "steps": 20,
                 "N": 16,
-                "lbm_N_base": 16,
             },
         },
     ],
@@ -322,10 +336,9 @@ problem.add_experiment(
     plot=plot_fd_check,
     status_check=[
         min_cosine(0.99),
-        # Best-ε median rel_error across FD directions. Catches the
-        # warp_ns and phiflow 3D systematic backward-magnitude bias
-        # (median rel_err ≈ 1.7e-2 / 1.6e-2) while leaving xlb/ins_jl/
-        # pict/exponax (5e-6 to 1e-4) unflagged.
+        # Best-ε median rel_error across FD directions. A systematic
+        # error in the backward pass shows up as a plateau above this
+        # at every ε.
         max_rel_err(1e-3),
         # Peer-median outlier; ≥3 valid peers required.
         rel_err_peer_outlier(50.0),
@@ -343,9 +356,9 @@ problem.add_experiment(
         "N": 20,
         "nu": 0.001,
         "dt": 0.05,
-        "steps": [40, 80, 160, 320, 640, 1280, 2560, 5120, 10240],
+        "steps": [40, 80, 160, 320, 640, 1280, 2560, 5120, 10240, 20480, 40960, 81920],
     },
-    plot=_plot_horizon_sweep_limits,
+    plot=plot_horizon_sweep_limits,
 )
 problem.add_experiment(
     "gradient/jacobian_svd",

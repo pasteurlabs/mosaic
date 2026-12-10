@@ -3,7 +3,7 @@
 # Copyright 2026 Pasteur Labs. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Validate all tesseract_config.yaml files under mosaic/tesseracts/.
+"""Validate the tesseract_config.yaml and mosaic.yaml of every solver.
 
 Checks required fields, value constraints, and basic structure.
 Exits non-zero if any errors are found.
@@ -19,6 +19,26 @@ import sys
 from pathlib import Path
 
 import yaml
+
+# The GPU memory settings every JAX solver runs with (docs/add-solver.qmd,
+# "GPU memory settings"): no preallocation, and the same cap for all.
+JAX_GPU_ENV = {
+    "XLA_PYTHON_CLIENT_PREALLOCATE": "false",
+    "XLA_PYTHON_CLIENT_MEM_FRACTION": "0.95",
+}
+
+
+def expected_image_name(solver: str, domain: str) -> str:
+    """``<solver>_<domain>``, not repeating a domain word the solver ends with.
+
+    For example ``exponax_navier_stokes_grid``, and ``fenics_structural_mesh``
+    for ``structural-mesh/fenics-structural``.
+    """
+    first, _, rest = domain.partition("-")
+    if solver.endswith(f"-{first}") and rest:
+        domain = rest
+    return f"{solver}_{domain}".replace("-", "_")
+
 
 errors: list[str] = []
 configs = sorted(Path("mosaic/tesseracts").rglob("tesseract_config.yaml"))
@@ -36,30 +56,44 @@ for p in configs:
             continue
         if "name" not in doc:
             errors.append(f"{p}: missing 'name' field")
-        metadata = doc.get("metadata")
-        if not isinstance(metadata, dict):
-            errors.append(f"{p}: missing 'metadata' block")
+        else:
+            want = expected_image_name(p.parent.name, p.parent.parent.name)
+            if doc["name"] != want:
+                errors.append(f"{p}: name={doc['name']!r}, expected {want!r}")
+        if "metadata" in doc and "mosaic" in (doc["metadata"] or {}):
+            errors.append(f"{p}: move 'metadata.mosaic' to mosaic.yaml")
+        m = p.parent / "mosaic.yaml"
+        if not m.exists():
+            errors.append(f"{m}: missing")
             continue
-        mosaic_meta = metadata.get("mosaic")
+        with open(m) as f:
+            mosaic_meta = yaml.safe_load(f)
         if not isinstance(mosaic_meta, dict):
-            errors.append(f"{p}: missing 'metadata.mosaic' block")
+            errors.append(f"{m}: not a YAML mapping")
             continue
         if not mosaic_meta.get("name"):
-            errors.append(f"{p}: mosaic.name is required")
+            errors.append(f"{m}: name is required")
         if not mosaic_meta.get("backend"):
-            errors.append(f"{p}: mosaic.backend is required")
+            errors.append(f"{m}: backend is required")
         ad = mosaic_meta.get("ad_strategy")
         if ad is not None and ad not in ("autodiff", "adjoint", "hybrid", "null"):
             errors.append(
-                f"{p}: mosaic.ad_strategy={ad!r} not in (autodiff, adjoint, hybrid, null)"
+                f"{m}: ad_strategy={ad!r} not in (autodiff, adjoint, hybrid, null)"
             )
         color = mosaic_meta.get("color")
         if color is not None and not re.match(r"^#[0-9a-fA-F]{6}$", color):
-            errors.append(f"{p}: mosaic.color={color!r} is not valid hex (#RRGGBB)")
+            errors.append(f"{m}: color={color!r} is not valid hex (#RRGGBB)")
         for bool_field in ("uses_gpu", "differentiable"):
             val = mosaic_meta.get(bool_field)
             if val is not None and not isinstance(val, bool):
-                errors.append(f"{p}: mosaic.{bool_field}={val!r} must be a boolean")
+                errors.append(f"{m}: {bool_field}={val!r} must be a boolean")
+        if mosaic_meta.get("backend") == "jax" and mosaic_meta.get("uses_gpu", True):
+            env = doc.get("env") or {}
+            for key, want in JAX_GPU_ENV.items():
+                if env.get(key) != want:
+                    errors.append(
+                        f"{p}: env.{key} must be {want!r} for a JAX GPU solver"
+                    )
     except Exception as e:
         errors.append(f"{p}: {e}")
 

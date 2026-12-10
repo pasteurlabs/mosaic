@@ -11,6 +11,7 @@ build_config:
   target_platform: "linux/x86_64"
 
   package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
     - ["./src", "/opt/openfoam-ad/src"]
 
   custom_build_steps:
@@ -25,17 +26,3 @@ build_config:
     # The base image leaves /home/dafoamuser at 0750, so the unprivileged
     # runtime user cannot traverse it to source the OpenFOAM-AD bashrc.
     - RUN chmod o+x /home/dafoamuser
-
-metadata:
-  mosaic:
-    name: "OpenFOAM-AD"
-    backend: cpp
-    family: projection
-    scheme: "icoFoam PISO"
-    discretization: FV
-    numerics: "PISO, Euler, GAMG"
-    ad_strategy: autodiff
-    differentiable: true
-    uses_gpu: false
-    internal_dtype: float64
-    doc_url: "https://github.com/DAFoam/OpenFOAM-AD"

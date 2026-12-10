@@ -42,9 +42,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
+      - uses: astral-sh/setup-uv@v10.3.3
 
       - name: Install Mosaic (for problem registry)
         run: cp production.uv.lock uv.lock && uv sync --frozen
@@ -228,6 +226,9 @@ jobs:
       # fails at startup). The PR path never pushes — the push steps are gated
       # to non-workflow_call — so this scope simply goes unused on PRs.
       packages: write
+      # Likewise for its discover job's `pull-requests: read`, which only runs
+      # on pushes to main and dispatches.
+      pull-requests: read
     secrets: inherit
 
   # ── Run benchmarks (ics + solver suites) ───────────────────────────────
@@ -277,9 +278,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
+      - uses: astral-sh/setup-uv@v10.3.3
 
       - name: Install Mosaic
         run: cp production.uv.lock uv.lock && uv sync --frozen
@@ -428,7 +427,7 @@ jobs:
       # The docs are rendered here (where the full mosaic/jax stack is already
       # installed and memory is ample) rather than on Read the Docs, whose
       # constrained builders OOM-kill the heavy `import mosaic`. RTD only
-      # downloads and serves the pre-rendered _site/ (see .readthedocs.yaml).
+      # downloads and serves the pre-rendered docs/_site/ (see .readthedocs.yaml).
       - name: Set up Quarto
         uses: quarto-dev/quarto-actions/setup@v2
         with:
@@ -442,14 +441,11 @@ jobs:
       - name: Regenerate plots from merged results
         run: uv run mosaic run --plots-only
 
-      - name: Generate results pages
-        run: uv run python docs/generate_results.py
-
       - name: Render docs site
         # Always render the full site, so doc-only (benchmark:none) PRs preview
         # their prose changes, not just the results pages. Results pages are
         # populated from the merged PR+baseline result tree above.
-        run: uv run quarto render --output-dir _site
+        run: make -C docs html
 
       # ── Metadata for the downstream publish workflow ───────────────────
       # The RTD trigger, preview-URL lookup, and PR comment all need repo
@@ -483,7 +479,7 @@ jobs:
                 ;;
               "")
                 if [[ "${MOSAIC_TOUCHED}" == "true" ]]; then
-                  VERDICT='**Benchmarks:** not run — add a `benchmark:solver` or `benchmark:all` label (`mosaic/` was changed).'
+                  VERDICT='**Benchmarks:** not run, because `mosaic/` changed but no benchmark label is set. A maintainer adds one of `benchmark:none`, `benchmark:solver`, `benchmark:domain` or `benchmark:all`.'
                 else
                   VERDICT='**Benchmarks:** not applicable (no `mosaic/` changes).'
                 fi
@@ -501,7 +497,7 @@ jobs:
           # One artifact per PR (RTD serves it keyed off the PR number). For
           # non-PR runs (e.g. workflow_dispatch) fall back to the commit SHA.
           name: docs-site-pr-${{ github.event.pull_request.number || github.sha }}
-          path: _site/
+          path: docs/_site/
           overwrite: true
           retention-days: 90
 
@@ -528,6 +524,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Decide status
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           echo "plan: ${{ needs.plan.result }}"
           echo "build: ${{ needs.build.result }}"
@@ -535,6 +533,22 @@ jobs:
           echo "report: ${{ needs.report.result }}"
           echo "label: ${{ needs.plan.outputs.label }}"
           echo "mosaic_touched: ${{ needs.plan.outputs.mosaic_touched }}"
+
+          # A pull request opened with a label fires both `opened` and
+          # `labeled`; the concurrency group cancels the first run. When a
+          # newer run exists for the same commit, that run decides, so this
+          # one passes instead of leaving a failed check next to it. A run
+          # cancelled by hand, with no newer run, still fails below.
+          if [[ "${{ needs.plan.result }}" == "cancelled" \
+             && "${{ github.event_name }}" == "pull_request" ]]; then
+            newer=$(gh api \
+              "repos/${{ github.repository }}/actions/workflows/benchmark.yml/runs?head_sha=${{ github.event.pull_request.head.sha }}" \
+              --jq '[.workflow_runs[] | select(.id > ${{ github.run_id }})] | length')
+            if [[ "$newer" -gt 0 ]]; then
+              echo "Superseded by a newer run for this commit, which decides the status."
+              exit 0
+            fi
+          fi
 
           # plan must always succeed
           if [[ "${{ needs.plan.result }}" != "success" ]]; then

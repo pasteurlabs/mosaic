@@ -6,8 +6,8 @@
 Two layers:
 
 * Reusable :class:`Exclusion` constants for failure modes that recur across
-  multiple experiments (e.g. the staggered MAC double-interpolation bias hits
-  both jax_cfd and ins_jl on forward/baseline).
+  multiple experiments (e.g. OpenFOAM's missing VJP excludes it from every
+  gradient and VJP-cost experiment).
 * :func:`register` — applies every ``problem.exclude(...)`` call, so
   ``config.py`` keeps a single ``_register_exclusions(problem)`` line and the
   long reason strings live here instead of cluttering the assembly.
@@ -25,42 +25,69 @@ if TYPE_CHECKING:
 
 # ── Reusable constants ───────────────────────────────────────────────────────
 
-STAGGERED_MAC_BIAS = Exclusion(
-    ExclusionCategory.ANOMALY_EXPLAINED,
-    "staggered MAC grid double-interpolation: collocated TGV IC -> "
-    "staggered faces -> collocated output gives sin^2(pi/N) round-trip "
-    "error at all N; 35-40x above collocated peers",
-)
 JAX_CFD_NO_OBSTACLE = Exclusion(
     ExclusionCategory.CATEGORICAL,
-    "periodic FFT pressure solve + IBM volume penalization is incompatible "
-    "with cylinder obstacle channel BCs",
+    "jax-cfd 0.2.1 cannot express the channel. Its advection raises "
+    "NotImplementedError for any inflow (only no-penetration and periodic "
+    "boundaries are supported), it pads a zero-gradient boundary only for "
+    "cell-centered fields, so the outlet's face-centered u_x cannot have one, "
+    "its boundary values are scalars, so the inlet cannot carry a profile, and "
+    "it has no obstacles",
 )
-INS_JL_NO_OBSTACLE = Exclusion(
+EXPONAX_PERIODIC_ONLY = Exclusion(
     ExclusionCategory.CATEGORICAL,
-    "this tesseract represents the cylinder by hard-mask Brinkman "
-    "penalization (velocity zeroed after each projection), which is "
-    "projection-inconsistent and diverges; INS.jl itself supports the "
-    "obstacle via a finite Brinkman forcing term with its native channel "
-    "BCs (Dirichlet inflow, pressure outflow, LU/DCT pressure solvers "
-    "handle non-periodic BCs), but that route is not implemented here",
+    "a Fourier pseudo-spectral method represents only periodic fields, so it "
+    "cannot express a channel with walls, an inflow and an outflow",
 )
-WARP_NS_NO_OBSTACLE = Exclusion(
-    ExclusionCategory.CATEGORICAL,
-    "warp-ns is periodic-only; obstacle/inflow flows are not supported",
+EXPONAX_EXACT_TGV = Exclusion(
+    ExclusionCategory.ANOMALY_EXPLAINED,
+    "the Taylor–Green vortex is a single Fourier mode, which a spectral method "
+    "represents exactly on every grid, so Exponax's error is float32 round-off "
+    "from the first step. Round-off grows with the number of grid points and "
+    "steps rather than shrinking with the grid spacing, so no positive order "
+    "can be observed",
+)
+OPENFOAM_COLLOCATED_TGV = Exclusion(
+    ExclusionCategory.ANOMALY_EXPLAINED,
+    "OpenFOAM stores velocity at cell centres and makes only the face fluxes "
+    "divergence-free. In the Taylor–Green vortex, advection is a gradient at "
+    "twice the vortex's wavenumber, which the pressure cancels exactly. Most "
+    "of OpenFOAM's error is a compressive component at that wavenumber in the "
+    "cell-centred velocity. The staggered and spectral solvers have none of "
+    "it, the other solvers at most a tenth of it. It is second order in the grid spacing, grows with the simulated "
+    "time and the vortex's amplitude, and changes little with the timestep. "
+    "It shrinks as the viscosity grows, so it stands out only at the lowest "
+    "viscosities",
+)
+EXPLICIT_CENTRAL_UNSTABLE = Exclusion(
+    ExclusionCategory.ANOMALY_EXPLAINED,
+    "the solver advances with explicit Euler and central differences for "
+    "advection, which is linearly unstable unless the timestep is below about "
+    "4ν/u², a bound that does not shrink with the grid spacing. The turbulent "
+    "Kolmogorov flow's speeds put that bound far below the timestep of every "
+    "grid, so the solver diverges on all of them",
+)
+EXPLICIT_CENTRAL_UNSTABLE_CHAIN = Exclusion(
+    ExclusionCategory.UNSTABLE,
+    "the solver advances with explicit Euler and central differences for "
+    "advection, which is linearly unstable at the timestep of the chain (see "
+    "forward/kolmogorov). Over the chain's calls the unstable modes grow, so "
+    "they dominate both the gradient and the finite differences, which then "
+    "disagree at every ε a float32 run resolves. Where they grow fast enough, "
+    "the chain from the ground-truth state diverges",
 )
 OPENFOAM_NO_VJP = Exclusion(
     ExclusionCategory.CATEGORICAL,
-    "standard icoFoam has no VJP to benchmark",
+    "OpenFOAM has no VJP to benchmark",
 )
 OPENFOAM_NON_DIFFERENTIABLE_GRAD = Exclusion(
     ExclusionCategory.CATEGORICAL,
-    "standard icoFoam is non-differentiable (C++, no AD path); "
+    "OpenFOAM is non-differentiable (C++, no AD path); "
     "DAFoam/OpenFOAM-AD exist but are not deployed in this tesseract",
 )
 OPENFOAM_NON_DIFFERENTIABLE_OPT = Exclusion(
     ExclusionCategory.CATEGORICAL,
-    "standard icoFoam is non-differentiable forward-only solver",
+    "OpenFOAM is a non-differentiable, forward-only solver",
 )
 OPENFOAM_AD_NO_OBSTACLE = Exclusion(
     ExclusionCategory.CATEGORICAL,
@@ -74,37 +101,29 @@ OPENFOAM_AD_TAPE_MEMORY = Exclusion(
     "at N=16 and reaching 14.5 GiB at 320 steps, so the cost sweeps are out of "
     "reach; needs step-wise re-taping with checkpointing",
 )
-XLB_MA_FLOOR = Exclusion(
+PICT_LATENCY_BOUND_SOLVES = Exclusion(
     ExclusionCategory.ANOMALY_EXPLAINED,
-    "irreducible O(Ma²) LBM compressibility error floor: at fixed "
-    "dt=0.01, Ma=u·dt/dx grows with N; at N=128 Ma~0.2 giving ~0.007 "
-    "error floor (230× peers); anomalous at all N",
+    "PICT's linear solves are bound by synchronisation, not by grid size. "
+    "Each step runs three of them (the momentum predictor and two pressure "
+    "correctors). Every solve synchronises the whole device about 20 times "
+    "and frees device memory 10 times, and its CG copies scalars back to the "
+    "host about three times per iteration. A 64-times larger grid (N = 32 to "
+    "256) makes a solve only about 4 times slower, so at ns-grid's sizes the "
+    "GPU mostly waits. The VJP solves the transposed systems with the same "
+    "solvers",
 )
-XLB_DX2_FLOOR = Exclusion(
+PICT_PISO_SPLITTING_FLOOR = Exclusion(
     ExclusionCategory.ANOMALY_EXPLAINED,
-    "same root cause as forward/agreement/tgv — automatic k=9 sub-stepping reduces Ma 0.88→0.098 "
-    "but residual O(dx²) LBM spatial discretization gives 11-24× peer errors "
-    "at all nu values (0.0001–0.05); 0.0309 at nu=0.05 is 12.0× peer median; "
-    "not reducible by further sub-stepping (tested k=9..27); valid=True",
+    "PICT runs PISO with its default two pressure correctors, and its "
+    "momentum predictor carries no pressure gradient. The splitting error "
+    "this leaves scales with ν·dt/dx², which grows as the grid is refined at "
+    "fixed CFL, so the error levels off on the finest grids and the observed "
+    "order drops. More correctors remove the floor at a multiple of the wall "
+    "time and reverse-mode memory",
 )
-PHIFLOW_TGV_DAMPING = Exclusion(
-    ExclusionCategory.ANOMALY_EXPLAINED,
-    "phiflow's double CenteredGrid↔StaggeredGrid resampling gives 4.18% amplitude "
-    "damping (ratio=0.9582); cosine=0.9999924 (pattern correct); arithmetic-average "
-    "output conversion fix worsened error 9×; upstream library change required",
-)
-XLB_TGV_LBM_FLOOR = Exclusion(
-    ExclusionCategory.ANOMALY_EXPLAINED,
-    "automatic k=9 sub-steps reduce Ma 0.88→0.098 (81× Ma² reduction); "
-    "errors drop from 0.216-0.278 → 0.026-0.031 (11-24× peers); "
-    "remaining floor is O(dx²) LBM spatial discretization at N=64, not reducible "
-    "by further sub-stepping (tested k=9..27); valid=True",
-)
-
 _OBSTACLE_GATE = {
     "jax_cfd": JAX_CFD_NO_OBSTACLE,
-    "ins_jl": INS_JL_NO_OBSTACLE,
-    "warp_ns": WARP_NS_NO_OBSTACLE,
+    "exponax": EXPONAX_PERIODIC_ONLY,
     "openfoam_ad": OPENFOAM_AD_NO_OBSTACLE,
 }
 
@@ -114,20 +133,15 @@ def register(problem: Problem) -> None:
     # Forward
     problem.exclude(
         "forward/baseline",
-        {
-            "jax_cfd": STAGGERED_MAC_BIAS,
-            "ins_jl": STAGGERED_MAC_BIAS,
-            "xlb": XLB_MA_FLOOR,
-        },
+        {"pict": PICT_PISO_SPLITTING_FLOOR, "exponax": EXPONAX_EXACT_TGV},
     )
-    problem.exclude(
-        "forward/agreement/tgv",
-        {"phiflow": PHIFLOW_TGV_DAMPING, "xlb": XLB_TGV_LBM_FLOOR},
-    )
-    problem.exclude("forward/tgv_nu_sweep", {"xlb": XLB_DX2_FLOOR})
     problem.exclude("forward/cylinder", _OBSTACLE_GATE)
+    problem.exclude("forward/tgv_nu_sweep", {"openfoam": OPENFOAM_COLLOCATED_TGV})
+    problem.exclude("forward/kolmogorov", {"warp_ns": EXPLICIT_CENTRAL_UNSTABLE})
 
     # Cost
+    for key in ("cost/spatial_cost", "cost/temporal_cost", "cost/vjp_cost/by_N"):
+        problem.exclude(key, {"pict": PICT_LATENCY_BOUND_SOLVES})
     problem.exclude(
         "cost/vjp_cost",
         {"openfoam": OPENFOAM_NO_VJP, "openfoam_ad": OPENFOAM_AD_TAPE_MEMORY},
@@ -135,6 +149,10 @@ def register(problem: Problem) -> None:
 
     # Gradient — suite-level, covers every gradient/* below
     problem.exclude("gradient", {"openfoam": OPENFOAM_NON_DIFFERENTIABLE_GRAD})
+    problem.exclude(
+        "gradient/chain_fd_check",
+        {"warp_ns": EXPLICIT_CENTRAL_UNSTABLE_CHAIN},
+    )
 
     # Optimization — suite-level + per-experiment obstacle gates
     problem.exclude(
@@ -145,4 +163,3 @@ def register(problem: Problem) -> None:
         },
     )
     problem.exclude("optimization/drag_opt", _OBSTACLE_GATE)
-    problem.exclude("optimization/drag_opt_bfgs", _OBSTACLE_GATE)

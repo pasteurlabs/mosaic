@@ -5,14 +5,16 @@
 
 Covers behaviour reachable without a real Tesseract container:
 - the ``MOSAIC_TESSERACT_TIMEOUT`` env-var contract,
-- ``safe_apply`` / ``safe_apply_with_extras`` error handling (missing output
+- ``safe_apply`` / ``safe_apply_with_state`` error handling (missing output
   key, non-finite arrays, exception propagation, TimeoutError messaging,
-  per-thread error storage), and
-- the pure helper ``image_tags_no_build``.
+  per-thread error storage cleared on success),
+- the pure helper ``image_tags_no_build``, and
+- which GPU a serial ``run_with_gpu_pool`` samples VRAM on.
 """
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import threading
 
@@ -20,6 +22,7 @@ import jax.numpy as jnp
 import pytest
 
 from mosaic.benchmarks.core import runner
+from mosaic.benchmarks.core.harness import classify_failure
 
 # ── Module-level constants ────────────────────────────────────────────────────
 
@@ -57,11 +60,11 @@ def test_timeout_tuple_matches_components():
     )
 
 
-# ── safe_apply_with_extras: success paths ─────────────────────────────────────
+# ── safe_apply_with_state: success paths ─────────────────────────────────────
 
 
-def test_safe_apply_with_extras_success_returns_array_only(monkeypatch):
-    """Happy path with no extras returns the primary array and empty dicts."""
+def test_safe_apply_with_state_success_returns_array_only(monkeypatch):
+    """Happy path with no state keys returns the primary array and an empty dict."""
     arr = jnp.array([1.0, 2.0, 3.0])
 
     def fake_apply(t, inputs):
@@ -69,62 +72,15 @@ def test_safe_apply_with_extras_success_returns_array_only(monkeypatch):
 
     monkeypatch.setattr(runner, "_apply_tesseract_with_deadline", fake_apply)
 
-    out_arr, extras, state = runner.safe_apply_with_extras(
-        t=None, inputs={}, output_key="result", extra_scalar_keys=[], state_keys=[]
+    out_arr, state = runner.safe_apply_with_state(
+        t=None, inputs={}, output_key="result", state_keys=[]
     )
     assert out_arr is not None
     assert jnp.array_equal(out_arr, arr)
-    assert extras == {}
     assert state == {}
 
 
-def test_safe_apply_with_extras_extracts_scalar_extras(monkeypatch):
-    """extra_scalar_keys are flattened and returned as Python floats."""
-
-    def fake_apply(t, inputs):
-        return {
-            "result": jnp.zeros(3),
-            "potential_energy": jnp.array([2.5]),  # shape-(1,) array
-            "kinetic_energy": 1.25,  # bare scalar
-            "drag": jnp.asarray(0.75),
-        }
-
-    monkeypatch.setattr(runner, "_apply_tesseract_with_deadline", fake_apply)
-
-    _, extras, _ = runner.safe_apply_with_extras(
-        None,
-        {},
-        "result",
-        extra_scalar_keys=["potential_energy", "kinetic_energy", "drag"],
-        state_keys=[],
-    )
-    assert extras == pytest.approx(
-        {"potential_energy": 2.5, "kinetic_energy": 1.25, "drag": 0.75}
-    )
-
-
-def test_safe_apply_with_extras_drops_non_finite_scalar_extras(monkeypatch):
-    """A NaN/inf scalar extra is silently dropped rather than poisoning the dict."""
-
-    def fake_apply(t, inputs):
-        return {
-            "result": jnp.zeros(3),
-            "good": jnp.array(1.0),
-            "bad_nan": jnp.array(float("nan")),
-            "bad_inf": jnp.array(float("inf")),
-        }
-
-    monkeypatch.setattr(runner, "_apply_tesseract_with_deadline", fake_apply)
-
-    _, extras, _ = runner.safe_apply_with_extras(
-        None, {}, "result", ["good", "bad_nan", "bad_inf"], []
-    )
-    assert "good" in extras
-    assert "bad_nan" not in extras
-    assert "bad_inf" not in extras
-
-
-def test_safe_apply_with_extras_returns_state_arrays(monkeypatch):
+def test_safe_apply_with_state_returns_state_arrays(monkeypatch):
     """state_keys come back as jax arrays for downstream threading."""
 
     def fake_apply(t, inputs):
@@ -136,18 +92,18 @@ def test_safe_apply_with_extras_returns_state_arrays(monkeypatch):
 
     monkeypatch.setattr(runner, "_apply_tesseract_with_deadline", fake_apply)
 
-    _, _, state = runner.safe_apply_with_extras(
-        None, {}, "result", [], state_keys=["velocity", "pressure"]
+    _, state = runner.safe_apply_with_state(
+        None, {}, "result", state_keys=["velocity", "pressure"]
     )
     assert set(state.keys()) == {"velocity", "pressure"}
     assert jnp.array_equal(state["velocity"], jnp.array([1.0, 2.0]))
 
 
-# ── safe_apply_with_extras: failure paths ─────────────────────────────────────
+# ── safe_apply_with_state: failure paths ─────────────────────────────────────
 
 
-def test_safe_apply_with_extras_missing_output_key(monkeypatch):
-    """When output_key isn't in the response, returns (None, {}, {}) and
+def test_safe_apply_with_state_missing_output_key(monkeypatch):
+    """When output_key isn't in the response, returns (None, {}) and
     records the error message in thread-local state.
     """
 
@@ -156,9 +112,8 @@ def test_safe_apply_with_extras_missing_output_key(monkeypatch):
 
     monkeypatch.setattr(runner, "_apply_tesseract_with_deadline", fake_apply)
 
-    arr, extras, state = runner.safe_apply_with_extras(None, {}, "result", [], [])
+    arr, state = runner.safe_apply_with_state(None, {}, "result")
     assert arr is None
-    assert extras == {}
     assert state == {}
     err = runner.get_last_apply_error()
     assert err is not None
@@ -166,21 +121,45 @@ def test_safe_apply_with_extras_missing_output_key(monkeypatch):
     assert "other_key" in err  # surfaces the available keys for debugging
 
 
-def test_safe_apply_with_extras_non_finite_array(monkeypatch):
-    """A NaN/inf in the primary array means failure — returns (None, {}, {})."""
+def test_safe_apply_with_state_non_finite_array(monkeypatch):
+    """A NaN/inf in the primary array means failure — returns (None, {})
+    and records the non-finite counts as the error, classified as ``nan``.
+    """
 
     def fake_apply(t, inputs):
-        return {"result": jnp.array([1.0, float("nan"), 3.0])}
+        return {"result": jnp.array([1.0, float("nan"), float("inf"), float("nan")])}
 
     monkeypatch.setattr(runner, "_apply_tesseract_with_deadline", fake_apply)
 
-    arr, extras, state = runner.safe_apply_with_extras(None, {}, "result", [], [])
+    arr, state = runner.safe_apply_with_state(None, {}, "result")
     assert arr is None
-    assert extras == {}
     assert state == {}
+    err = runner.get_last_apply_error()
+    assert err == "solver output 'result' is not finite (2 NaN, 1 Inf of 4 values)"
+    assert classify_failure("", err) == "nan"
 
 
-def test_safe_apply_with_extras_exception_wraps_error(monkeypatch):
+def test_safe_apply_with_state_success_clears_previous_error(monkeypatch):
+    """A successful call clears the slot, so a later failure is never blamed
+    on an earlier call's error.
+    """
+    outputs = iter([RuntimeError("earlier crash"), {"result": jnp.ones(2)}])
+
+    def fake_apply(t, inputs):
+        out = next(outputs)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    monkeypatch.setattr(runner, "_apply_tesseract_with_deadline", fake_apply)
+
+    runner.safe_apply(None, {}, "result")
+    assert "earlier crash" in runner.get_last_apply_error()
+    assert runner.safe_apply(None, {}, "result") is not None
+    assert runner.get_last_apply_error() is None
+
+
+def test_safe_apply_with_state_exception_wraps_error(monkeypatch):
     """Generic exception is caught, msg stored in thread-local, None returned."""
 
     def fake_apply(t, inputs):
@@ -192,7 +171,7 @@ def test_safe_apply_with_extras_exception_wraps_error(monkeypatch):
     if hasattr(runner._tl, "last_apply_error"):
         del runner._tl.last_apply_error
 
-    arr, _, _ = runner.safe_apply_with_extras(None, {}, "result", [], [])
+    arr, _ = runner.safe_apply_with_state(None, {}, "result")
     assert arr is None
     err = runner.get_last_apply_error()
     assert err is not None
@@ -200,7 +179,7 @@ def test_safe_apply_with_extras_exception_wraps_error(monkeypatch):
     assert "solver crashed mid-step" in err
 
 
-def test_safe_apply_with_extras_timeout_error_includes_duration(monkeypatch):
+def test_safe_apply_with_state_timeout_error_includes_duration(monkeypatch):
     """TimeoutError gets a specialised message mentioning the timeout budget."""
 
     def fake_apply(t, inputs):
@@ -208,7 +187,7 @@ def test_safe_apply_with_extras_timeout_error_includes_duration(monkeypatch):
 
     monkeypatch.setattr(runner, "_apply_tesseract_with_deadline", fake_apply)
 
-    arr, _, _ = runner.safe_apply_with_extras(None, {}, "result", [], [])
+    arr, _ = runner.safe_apply_with_state(None, {}, "result")
     assert arr is None
     err = runner.get_last_apply_error()
     assert err is not None
@@ -251,7 +230,7 @@ def test_get_last_apply_error_is_thread_local(monkeypatch):
 
 
 def test_safe_apply_returns_only_primary_array(monkeypatch):
-    """safe_apply is the array-only wrapper around safe_apply_with_extras.
+    """safe_apply is the array-only wrapper around safe_apply_with_state.
 
     The thin wrapper exists so callers that only need the primary array don't
     have to destructure a 3-tuple. Pinning the return type (jax.Array, not
@@ -577,6 +556,27 @@ def test_add_experiment_sweep_mode_default_still_auto_sweeps(tmp_path):
     assert run["sweep"] == {"key": "nu", "values": [0.05, 0.01, 0.005, 0.001]}
 
 
+def test_run_suite_draws_the_plot_of_a_fanned_out_experiment(monkeypatch, tmp_path):
+    """A plot registered on ``agreement`` is drawn once its per-IC runs finish."""
+    monkeypatch.setenv("MOSAIC_RESULTS_DIR", str(tmp_path))
+    cfg = _make_dummy_cfg(["x"])
+    cfg.name = "test_problem"
+    drawn = []
+
+    runner.run_suite(
+        cfg,
+        {},
+        {
+            "agreement/tgv": lambda *a, **kw: {},
+            "agreement/multimode": lambda *a, **kw: {},
+        },
+        plot_fns={"agreement": lambda _cfg, **kw: drawn.append(kw)},
+        suite_name="forward",
+    )
+
+    assert drawn == [{"suffix": ""}]
+
+
 # ── Docker setup diagnostics ──────────────────────────────────────────────────
 #
 # The three failure modes a first-time user hits, plus the two ways the hint
@@ -820,3 +820,188 @@ def test_daemon_probe_is_cached(monkeypatch, uncached_daemon):
     assert runner._docker_daemon_reachable() is False
     assert runner._docker_daemon_reachable() is False
     assert len(calls) == 1
+
+
+def test_tracked_tesseract_tracks_the_served_container_by_name(monkeypatch):
+    """The container name comes from the public ``container_info()``.
+
+    tesseract-core 1.14 keeps the served container as an object rather than a
+    dict, so reading the private ``_serve_context`` as a mapping raised
+    ``'Container' object has no attribute 'get'`` for every solver.
+    """
+
+    class Container:
+        name = "tesseract-abc123"
+
+    class FakeTesseract:
+        _serve_context = Container()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def container_info(self):
+            return self._serve_context
+
+    monkeypatch.setattr(runner.Tesseract, "from_image", lambda *a, **k: FakeTesseract())
+    with runner._tracked_tesseract("solver:latest", None, None):
+        assert "tesseract-abc123" in runner._live_containers
+    assert "tesseract-abc123" not in runner._live_containers
+
+
+# ── Dead containers ───────────────────────────────────────────────────────────
+
+
+class _StoppedContainer:
+    """A container as ``docker inspect`` reports it after it stopped."""
+
+    def __init__(self, name: str, state: dict | None, *, running: bool = False):
+        self.name = name
+        self.attrs = {"State": state or {}}
+        self._running = running
+
+    def wait(self, timeout=None):
+        if self._running:
+            raise TimeoutError
+        return {"StatusCode": self.attrs["State"].get("ExitCode")}
+
+    def reload(self):
+        pass
+
+
+class _ServedTesseract:
+    """Serves a new ``_StoppedContainer`` each time, like ``Tesseract.serve``."""
+
+    def __init__(self, state: dict | None = None, logs: str = "", running=False):
+        self._state, self._logs, self._running = state, logs, running
+        self.served = 0
+        self._container = None
+        self.serve()
+
+    def serve(self):
+        self.served += 1
+        self._container = _StoppedContainer(
+            f"tesseract-{self.served}", self._state, running=self._running
+        )
+
+    def teardown(self):
+        self._container = None
+
+    def container_info(self):
+        if self._container is None:
+            raise RuntimeError("not served")
+        return self._container
+
+    def server_logs(self):
+        return self._logs
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._container = None
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ({"ExitCode": 1}, "container exited with code 1"),
+        ({"ExitCode": 134}, "container exited with code 134 (SIGABRT)"),
+        ({"ExitCode": 139}, "container exited with code 139 (SIGSEGV)"),
+        (
+            {"ExitCode": 137, "OOMKilled": True},
+            (
+                "container exited with code 137 (SIGKILL), "
+                "killed by Docker for exceeding its memory limit"
+            ),
+        ),
+        (
+            {"ExitCode": 255, "Error": "no such device"},
+            "container exited with code 255; Docker reported: no such device",
+        ),
+    ],
+)
+def test_describe_exit(state, expected):
+    assert runner._describe_exit(state) == expected
+
+
+def test_death_report_has_the_exit_and_the_end_of_the_log():
+    logs = "\n".join(f"line {i}" for i in range(100))
+    t = _ServedTesseract({"ExitCode": 134}, logs)
+    report = runner.container_death_report(t)
+    assert report["container_exit"] == "container exited with code 134 (SIGABRT)"
+    log_lines = report["container_log"].splitlines()
+    assert len(log_lines) == runner._CONTAINER_LOG_TAIL_LINES
+    assert log_lines[-1] == "line 99"
+
+
+def test_death_report_says_when_the_container_is_still_running(monkeypatch):
+    monkeypatch.setattr(runner, "_CONTAINER_EXIT_WAIT_S", 0.0)
+    report = runner.container_death_report(_ServedTesseract(logs="x", running=True))
+    assert report["container_exit"].startswith("container still running")
+
+
+def test_death_report_is_none_without_a_container():
+    class InProcess:
+        def container_info(self):
+            raise RuntimeError("only available with from_image")
+
+    assert runner.container_death_report(InProcess()) is None
+
+
+def test_restarted_container_is_tracked_and_removed_on_exit(monkeypatch):
+    t = _ServedTesseract({"ExitCode": 137})
+    monkeypatch.setattr(runner.Tesseract, "from_image", lambda *a, **k: t)
+    with runner._tracked_tesseract("solver:latest", None, None):
+        assert "tesseract-1" in runner._live_containers
+        runner.restart_container(t)
+        assert t.served == 2
+        assert "tesseract-1" not in runner._live_containers
+        assert "tesseract-2" in runner._live_containers
+    assert "tesseract-2" not in runner._live_containers
+
+
+# ── Serial runs: which GPU's memory is sampled ────────────────────────────────
+
+
+@pytest.fixture
+def serial_gpu_ids(monkeypatch):
+    """Run ``run_with_gpu_pool`` serially on a host with *n* GPUs; return each solver's ``gpu_id``."""
+
+    @contextlib.contextmanager
+    def fake_tesseract(_tag, _gpus, _args):
+        yield object()
+
+    monkeypatch.setattr(runner, "_tracked_tesseract", fake_tesseract)
+
+    def run(n_gpus: int, gpu_ids: list[str] | None) -> list:
+        monkeypatch.setattr(runner, "gpu_count", lambda: n_gpus)
+        runner._serial_vram_device.cache_clear()
+        seen: list = []
+        runner.run_with_gpu_pool(
+            ["a", "b"],
+            {"a": "a:latest", "b": "b:latest"},
+            lambda _name, _t: seen.append(runner.current_worker_context().gpu_id),
+            gpu_ids=gpu_ids,
+        )
+        return seen
+
+    yield run
+    runner._serial_vram_device.cache_clear()
+
+
+def test_serial_run_samples_the_only_gpu(serial_gpu_ids):
+    assert serial_gpu_ids(1, None) == [0, 0]
+
+
+def test_serial_run_with_several_gpus_samples_none_and_warns(serial_gpu_ids, capsys):
+    assert serial_gpu_ids(2, None) == [None, None]
+    assert "VRAM is not recorded" in capsys.readouterr().out
+
+
+def test_cpu_only_and_gpu_less_serial_runs_sample_no_gpu(serial_gpu_ids, capsys):
+    assert serial_gpu_ids(1, []) == [None, None]
+    assert serial_gpu_ids(0, None) == [None, None]
+    assert "VRAM is not recorded" not in capsys.readouterr().out

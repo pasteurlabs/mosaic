@@ -13,7 +13,6 @@ The problem definition is split across these modules:
 - :mod:`.optimization` — SIMP topology-optimisation runner.
 - :mod:`.plots`        — per-experiment plot fns wired in below.
 - :mod:`.exclusions`   — per-(solver, experiment) opt-outs.
-- :mod:`.extras`       — cross-experiment aggregator plots.
 
 This module performs solver discovery, the canonical :class:`Problem`
 assembly, and the per-suite ``problem.add_experiment(...)`` calls with
@@ -82,7 +81,12 @@ apply_styles(_SOLVERS)
 # differs (TopOpt.jl uses ``E``, FEM backends use ``E_max``).
 _MAT_SHARED = {"nu": _NU, "xmin": _XMIN}
 _SOLVERS["topopt_jl"].input_overrides = {"E": _E_MAX, **_MAT_SHARED}
-for _key in ("dealii_structural", "fenics_structural", "firedrake_structural"):
+for _key in (
+    "dealii_structural",
+    "fenics_structural",
+    "firedrake_structural",
+    "torch_fem_structural",
+):
     _SOLVERS[_key].input_overrides = {"E_max": _E_MAX, **_MAT_SHARED}
 
 
@@ -123,9 +127,10 @@ problem = Problem(
     domain_extent=2.0,
     resolution_key="nx",
     status_checks={
-        # Peer-relative only: absolute thresholds are scale-dependent and
-        # want calibrating per problem before they are added here.
-        "forward": [median_k(3.0)],
+        # Every solver returns the compliance as a float32 scalar, so peers
+        # agree to within a few ulp (~6e-8 relative each). The floor stops
+        # median_k from ranking solvers on that round-off.
+        "forward": [median_k(3.0, floor=1e-5)],
         "cost": [max_peer_k(20.0)],
         "gradient/fd_check": [min_cosine(0.99), rel_err_peer_outlier(50.0)],
         "optimization": [max_final_ratio(0.5)],
@@ -247,12 +252,21 @@ _MESH_PHYS = {
     "rho_0": 0.5,
     "corner_load": False,
 }
+# Resolution sweep for the cost suites. The canonical thin-slab geometry ties
+# ny=2 and nz=nx//2 to nx, so the top point nx=128 gives a 128×2×64 mesh — the
+# same resolution used for the paper's structural timing table. Points below it
+# trace the wall-clock scaling curve; a per-trial wall limit truncates the
+# sweep gracefully for any solver that gets too slow at the high end.
+_COST_NX = [4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128]
+# The spread between trials is largest at the mesh solvers' shortest cost
+# points (tens of milliseconds), so these suites time 10 trials instead of 3.
+_COST_TRIALS = {"n_trials": 10}
 problem.add_experiment(
     "cost/spatial_cost",
     spatial_cost,
     plot_description="Forward-pass wall-clock time vs mesh resolution $N$ at one assembly step.",
-    physics={**_MESH_PHYS, "steps": 1, "nx": [4, 6, 8, 12, 16]},
-    cost={"n_trials": 3},
+    physics={**_MESH_PHYS, "steps": 1, "nx": _COST_NX},
+    cost=_COST_TRIALS,
     plot=plot_cost,
 )
 problem.add_experiment(
@@ -264,7 +278,7 @@ problem.add_experiment(
         "collapses to one point)."
     ),
     physics={**_MESH_PHYS, "nx": 8, "steps": [1]},
-    cost={"n_trials": 3},
+    cost=_COST_TRIALS,
     plot=plot_cost,
 )
 problem.add_experiment(
@@ -274,13 +288,13 @@ problem.add_experiment(
     runs=[
         {
             "name": "by_N",
-            "physics": {**_MESH_PHYS, "steps": 1, "nx": [4, 6, 8, 12, 16]},
-            "cost": {"n_trials": 3},
+            "physics": {**_MESH_PHYS, "steps": 1, "nx": _COST_NX},
+            "cost": _COST_TRIALS,
         },
         {
             "name": "by_steps",
             "physics": {**_MESH_PHYS, "nx": 8, "steps": [1]},
-            "cost": {"n_trials": 3},
+            "cost": _COST_TRIALS,
         },
     ],
     plot=plot_cost,
@@ -350,7 +364,7 @@ problem.add_experiment(
     "optimization/topopt",
     topopt,
     plot_description=(
-        "SIMP topology optimisation on a $16\\times8\\times8$ cantilever beam with Adam (lr=0.05): "
+        "SIMP topology optimization on a $16\\times2\\times8$ cantilever beam with Adam (lr=0.05): "
         "compliance $C = \\mathbf{F}^\\top \\mathbf{u}$ and density field evolution under a "
         "50% volume-fraction constraint."
     ),

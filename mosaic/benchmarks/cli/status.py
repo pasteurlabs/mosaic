@@ -90,6 +90,10 @@ def status(
     PR-friendly snapshot; pair [bold]--format md[/] with
     [bold]--diff-against[/] to render a regression/improvement diff.
     """
+    if format not in ("rich", "md", "json"):
+        raise typer.BadParameter(
+            f"{format!r} is not one of 'rich', 'md', 'json'.", param_hint="'--format'"
+        )
     if output_dir is not None:
         os.environ[RESULTS_DIR_ENV] = str(output_dir.resolve())
 
@@ -108,6 +112,12 @@ def status(
     suite_list = (
         list(SUITES) if suites == "all" else [s.strip() for s in suites.split(",")]
     )
+    unknown_suites = [s for s in suite_list if s not in SUITES]
+    if unknown_suites:
+        raise typer.BadParameter(
+            f"{unknown_suites[0]!r} is not one of {', '.join(map(repr, SUITES))}.",
+            param_hint="'--suites'",
+        )
 
     # ── non-rich formats: skip terminal rendering and emit a snapshot ─────
     if format in ("md", "json"):
@@ -129,6 +139,12 @@ def status(
             print_warn(f"{problem}: {exc}")
             continue
         st = collect_status(cfg, suites=suite_list)
+        for row in st.rows:
+            for solver, explanation in row.unused_explanations.items():
+                print_warn(
+                    f"{problem}: {row.label} · {solver} passed every check; "
+                    f"remove its explanation ({explanation})"
+                )
 
         t = tally(st)
         score, score_n = t["score"], t["score_n"]

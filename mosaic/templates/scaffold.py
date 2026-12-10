@@ -73,7 +73,7 @@ def load_template(name_or_path: str) -> DomainTemplate:
             f"Available: {available}. "
             f"Or provide a path to a YAML file."
         )
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         doc = yaml.safe_load(f)
     if not isinstance(doc, dict):
         # ValueError, not TypeError: this is malformed config-file content, not a
@@ -221,13 +221,20 @@ def scaffold_domain(
     created: dict[str, Path] = {}
 
     # 1. Schema stubs under ``mosaic_shared/problems/<slug>``.
-    schema_dir = target_dir / "tesseracts" / "mosaic_shared" / "problems" / slug
+    schema_dir = target_dir / "mosaic_shared" / "problems" / slug
+    pkg_dir = target_dir / "benchmarks" / "problems" / slug
+    for existing in (schema_dir, pkg_dir):
+        if existing.exists():
+            raise FileExistsError(
+                f"{existing} already exists; pick a name no domain uses yet."
+            )
     schema_dir.mkdir(parents=True, exist_ok=True)
 
     schema_init = schema_dir / "__init__.py"
     schema_init.write_text(
         '__all__ = ["InputSchema", "OutputSchema"]\n\n'
-        "from .schemas import InputSchema, OutputSchema\n"
+        "from .schemas import InputSchema, OutputSchema\n",
+        encoding="utf-8",
     )
     created["schema_init"] = schema_init
 
@@ -240,13 +247,14 @@ def scaffold_domain(
         f"from pydantic import BaseModel\n\n\n"
         f"# TODO: declare your domain's canonical fields here. Every solver\n"
         f"# subclasses these so cross-solver comparison is well-defined. See\n"
-        f"# docs/tutorial.qmd Part B §4 for the Array / Differentiable typing.\n"
+        f"# docs/add-problem.qmd for the Array / Differentiable typing.\n"
         f"class InputSchema(BaseModel):\n"
         f'    """Inputs for {domain_name} solvers."""\n\n'
         f"    pass\n\n\n"
         f"class OutputSchema(BaseModel):\n"
         f'    """Outputs for {domain_name} solvers."""\n\n'
-        f"    pass\n"
+        f"    pass\n",
+        encoding="utf-8",
     )
     created["schemas"] = schema_path
 
@@ -256,12 +264,12 @@ def scaffold_domain(
     created["tesseracts_dir"] = tess_dir
 
     # 3. Two-file Problem package: __init__ stub + everything in config.py.
-    pkg_dir = target_dir / "benchmarks" / "problems" / slug
     pkg_dir.mkdir(parents=True, exist_ok=True)
 
     pkg_init = pkg_dir / "__init__.py"
     pkg_init.write_text(
-        f'"""Problem package for {domain_name}, generated from template: {tpl.name}. See :mod:`.config`."""\n'
+        f'"""Problem package for {domain_name}, generated from template: {tpl.name}. See :mod:`.config`."""\n',
+        encoding="utf-8",
     )
     created["problem_init"] = pkg_init
 
@@ -311,7 +319,7 @@ def scaffold_domain(
         f"    base = {{{tpl.ic_key!r}: ic}}\n"
         f"    return {{**base, **spec.input_overrides}}\n\n\n"
         f"# ── Solver discovery ─────────────────────────────────────────────────\n"
-        f"# tesseract_config.yaml files under mosaic/tesseracts/{domain_name}/<solver>/\n"
+        f"# mosaic.yaml files under mosaic/tesseracts/{domain_name}/<solver>/\n"
         f"# are the source of truth; plot styling is applied to each spec.\n"
         f"_SOLVERS: dict[str, SolverSpec] = discover_solvers(_TESSERACT_SLUG)\n"
         f"apply_styles(_SOLVERS)\n"
@@ -348,7 +356,8 @@ def scaffold_domain(
         f"# problem.add_sweep_plot(name, fn, group_by=..., filter=...).\n"
         f"#\n"
         f"{experiment_todos_block}\n\n\n"
-        f'__all__ = ["problem"]\n'
+        f'__all__ = ["problem"]\n',
+        encoding="utf-8",
     )
     created["problem_config"] = config_path
     created["problem_pkg"] = pkg_dir

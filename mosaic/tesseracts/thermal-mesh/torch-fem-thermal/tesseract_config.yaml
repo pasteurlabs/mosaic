@@ -5,7 +5,8 @@ description: >
   — the first PyTorch backend in thermal-mesh. Gradients via PyTorch autograd through the FE
   solve; GPU-native.
 build_config:
-  package_data: []
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
   # No CUDA base image needed: the cu121 torch wheel installs its own CUDA
   # runtime via nvidia-* pip packages. The GPU driver is injected at runtime
   # by nvidia-container-toolkit on the host.
@@ -15,18 +16,4 @@ build_config:
   # as Dockerfile ENV lines which support variable substitution.
 env:
   TORCH_CUDA_ARCH_LIST: "7.0;7.5;8.0;8.6;9.0"
-  LD_LIBRARY_PATH: "/python-env/lib/python3.10/site-packages/torch/lib:${LD_LIBRARY_PATH}"
-
-metadata:
-  mosaic:
-    name: "torch-fem"
-    backend: pytorch
-    family: fem
-    scheme: "FEM HEX8 heat conduction (SIMP, PyTorch autograd adjoint)"
-    discretization: FE
-    numerics: "Direct (spsolve)"
-    ad_strategy: autodiff
-    differentiable: true
-    uses_gpu: true
-    internal_dtype: float64
-    doc_url: "https://github.com/meyer-nils/torch-fem"
+  LD_LIBRARY_PATH: "/python-env/lib/python3.11/site-packages/torch/lib:${LD_LIBRARY_PATH}"

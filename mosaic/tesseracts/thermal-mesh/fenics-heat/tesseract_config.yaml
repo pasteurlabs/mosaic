@@ -8,20 +8,4 @@ build_config:
   requirements:
     provider: conda
   package_data:
-    - ["../../../mosaic_shared", "/tmp/mosaic_shared"]
-  custom_build_steps:
-    - "RUN /python-env/bin/pip install /tmp/mosaic_shared"
-
-metadata:
-  mosaic:
-    name: "FEniCS"
-    backend: fenics
-    family: fem
-    scheme: "FEM P1 heat conduction (SIMP, dolfin-adjoint)"
-    discretization: FE
-    numerics: "GMRES+AMG"
-    ad_strategy: adjoint
-    differentiable: true
-    uses_gpu: false
-    internal_dtype: float64
-    doc_url: "https://fenicsproject.org/"
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]

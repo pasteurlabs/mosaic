@@ -28,6 +28,8 @@ from __future__ import annotations
 import unittest
 from typing import ClassVar
 
+import pytest
+
 from mosaic.benchmarks.core import status_checks
 from mosaic.benchmarks.core.config import Problem
 from mosaic.benchmarks.core.experiment import kernel
@@ -46,12 +48,13 @@ from mosaic.benchmarks.core.status_checks import (
     ForwardSummary,
     OptimizationSummary,
     max_error,
+    max_final_peer_dev,
     max_final_ratio,
     max_peer_k,
     max_rel_err,
     median_k,
     min_cosine,
-    peer_final_loss_k,
+    min_order,
     rel_err_peer_outlier,
 )
 
@@ -78,6 +81,12 @@ CHECK_CASES = [
         max_error(0.5),
         ForwardSummary(errs_by_pval={"16": 0.9}, n_valid_points=1),
         ForwardSummary(errs_by_pval={"16": 0.1}, n_valid_points=1),
+    ),
+    (
+        "min_order",
+        min_order(1.5),
+        ForwardSummary(errs_by_pval={"16": 4e-2, "32": 2e-2}, n_valid_points=2),
+        ForwardSummary(errs_by_pval={"16": 4e-2, "32": 1e-2}, n_valid_points=2),
     ),
     (
         "max_peer_k",
@@ -110,10 +119,10 @@ CHECK_CASES = [
         OptimizationSummary(final_initial_ratio=0.1),
     ),
     (
-        "peer_final_loss_k",
-        peer_final_loss_k(5.0),
-        OptimizationSummary(peer_final_loss_by_sweep={"0.01": 40.0}),
-        OptimizationSummary(peer_final_loss_by_sweep={"0.01": 1.2}),
+        "max_final_peer_dev",
+        max_final_peer_dev(0.3),
+        OptimizationSummary(final_value=1.0, peer_final_median=2.0),
+        OptimizationSummary(final_value=1.9, peer_final_median=2.0),
     ),
 ]
 
@@ -210,6 +219,113 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TestOptimizationPeerPipeline:
+    """``_refine_recovery`` hands each solver the median final value of all of them."""
+
+    @staticmethod
+    def _cells(finals: dict[str, float]) -> dict[str, Cell]:
+        cells = {name: Cell(OK) for name in finals}
+        data = {"by_solver": {n: {"drags": [5.0, f]} for n, f in finals.items()}}
+        _refine_for_suite(
+            "optimization", "drag_opt", data, cells, [max_final_peer_dev(0.3)]
+        )
+        return cells
+
+    def test_outlier_on_either_side_is_flagged(self) -> None:
+        cells = self._cells({"a": 2.0, "b": 2.1, "c": 1.0, "d": 3.5})
+        assert cells["a"].status == OK
+        assert cells["b"].status == OK
+        assert cells["c"].status == ANOMALY
+        assert cells["d"].status == ANOMALY
+
+    def test_negative_final_value_is_compared_signed(self) -> None:
+        """A drag driven below zero is compared signed, far from its peers."""
+        cells = self._cells({"a": 2.0, "b": 2.1, "c": 1.9, "d": -1.0})
+        assert cells["d"].status == ANOMALY
+        assert "-1" in cells["d"].reason
+
+    def test_needs_three_solvers(self) -> None:
+        cells = self._cells({"a": 2.0, "b": 4.0})
+        assert all(c.status == OK for c in cells.values())
+
+
+@pytest.mark.parametrize("sweep_key", ["N", "nx"])
+def test_cost_peer_outlier_is_flagged_on_any_resolution_sweep(sweep_key: str) -> None:
+    """Mesh problems sweep ``nx`` rather than ``N`` and are gated the same way."""
+    times = {"a": 1.0, "b": 1.0, "slow": 100.0}
+    data = {
+        "schema_version": 1,
+        "sweep": {"key": sweep_key, "values": ["4", "8"]},
+        "results": [
+            {"solver": s, "sweep_value": v, "metrics": {"mean": t}}
+            for s, t in times.items()
+            for v in ("4", "8")
+        ],
+    }
+    cells = {s: Cell(OK) for s in times}
+    _refine_for_suite("cost", "spatial_cost", data, cells, [max_peer_k(20.0)])
+    assert cells["slow"].status == ANOMALY
+    assert cells["a"].status == OK
+
+
+class TestMedianKMinority:
+    """``median_k`` needs half the valid points, and half rounds up.
+
+    Truncating instead would fire on a minority whenever the count is odd,
+    and the live sweeps include three- and five-point ones.
+    """
+
+    @staticmethod
+    def _summary(n_bad: int, n_points: int) -> ForwardSummary:
+        return ForwardSummary(
+            errs_by_pval={i: (100.0 if i < n_bad else 1.0) for i in range(n_points)},
+            peer_medians_by_pval={i: 1.0 for i in range(n_points)},
+            n_valid_points=n_points,
+        )
+
+    @pytest.mark.parametrize("n_points", [2, 3, 4, 5, 6, 7])
+    def test_fires_at_half_rounded_up(self, n_points: int) -> None:
+        check = median_k(3.0)
+        half = (n_points + 1) // 2
+        assert check(self._summary(half - 1, n_points)) is None
+        assert check(self._summary(half, n_points)) is not None
+
+    def test_a_single_bad_point_of_three_is_not_enough(self) -> None:
+        assert median_k(3.0)(self._summary(1, 3)) is None
+
+
+class TestMedianKFloor:
+    """``floor`` bounds the peer median from below.
+
+    Peers that agree to float32 round-off have a peer median near 1e-7, and a
+    solver a few ulp further off would otherwise be several times that.
+    """
+
+    @staticmethod
+    def _summary(err: float, med: float) -> ForwardSummary:
+        return ForwardSummary(
+            errs_by_pval={0: err}, peer_medians_by_pval={0: med}, n_valid_points=1
+        )
+
+    def test_round_off_outlier_passes_above_floor(self) -> None:
+        s = self._summary(err=3.6e-7, med=8.9e-8)
+        assert median_k(3.0)(s) is not None
+        assert median_k(3.0, floor=1e-5)(s) is None
+
+    def test_outlier_above_k_times_floor_still_fires(self) -> None:
+        outcome = median_k(3.0, floor=1e-5)(self._summary(err=1e-4, med=8.9e-8))
+        assert outcome is not None
+        assert "floor=1e-05" in outcome[1]
+
+    @pytest.mark.parametrize(("err", "fires"), [(2e-2, False), (4e-2, True)])
+    def test_floor_below_peer_median_changes_nothing(
+        self, err: float, fires: bool
+    ) -> None:
+        s = self._summary(err=err, med=1e-2)
+        assert (median_k(3.0)(s) is not None) is fires
+        assert (median_k(3.0, floor=1e-5)(s) is not None) is fires
+
+
 class TestForwardPipeline:
     """The forward suite must actually apply its configured checks.
 
@@ -254,6 +370,76 @@ class TestForwardPipeline:
 
     def test_no_checks_is_a_noop(self) -> None:
         assert all(c.status == OK for c in self._run([]).values())
+
+    def test_analytic_gradient_check_takes_the_same_checks(self) -> None:
+        """``gradient/analytic_check`` records forward-shaped errors per sweep point."""
+        cells = {s: Cell(OK) for s in self.DATA["by_solver"]}
+        _refine_for_suite(
+            "gradient", "analytic_check", self.DATA, cells, [median_k(3.0)]
+        )
+        assert cells["outlier"].status == ANOMALY
+        assert cells["peer_a"].status == OK
+
+    def test_points_no_peer_reached_do_not_raise_the_bar(self) -> None:
+        """A point only one solver reached must not count toward the majority.
+
+        Solvers drop out at the larger sweep sizes, and those points have no
+        peer median to compare against. Counting them anyway raised the bar
+        above what the comparable points could ever reach, so a solver far
+        worse than its peers everywhere they overlap went unflagged.
+        """
+        data = {
+            "by_solver": {
+                "peer_a": {
+                    "16": {"error": 1.0, "valid": True},
+                    "32": {"error": 1.0, "valid": True},
+                },
+                "peer_b": {
+                    "16": {"error": 1.0, "valid": True},
+                    "32": {"error": 1.0, "valid": True},
+                },
+                # 1000x worse wherever a peer reached, plus three sizes it had
+                # to itself, which nothing can be compared against.
+                "outlier": {
+                    "16": {"error": 1000.0, "valid": True},
+                    "32": {"error": 1000.0, "valid": True},
+                    "64": {"error": 1000.0, "valid": True},
+                    "128": {"error": 1000.0, "valid": True},
+                    "256": {"error": 1000.0, "valid": True},
+                },
+            }
+        }
+        cells = self._run([median_k(3.0)], data)
+        assert cells["outlier"].status == ANOMALY
+
+    def test_a_non_positive_peer_median_is_not_judgeable(self) -> None:
+        """A point whose peers all scored zero cannot be judged either.
+
+        An error is only required to be finite, so a peer median can legally
+        be zero or below, and ``median_k`` refuses to compare against one.
+        Counting such points toward the majority buried the two that could be
+        judged, both of which were a thousand times the peer median.
+        """
+        flat = {str(p): {"error": 0.0, "valid": True} for p in range(5)}
+        peer = {
+            **flat,
+            "64": {"error": 1.0, "valid": True},
+            "128": {"error": 1.0, "valid": True},
+        }
+        data = {
+            "by_solver": {
+                "peer_a": dict(peer),
+                "peer_b": dict(peer),
+                "outlier": {
+                    **flat,
+                    "64": {"error": 1000.0, "valid": True},
+                    "128": {"error": 1000.0, "valid": True},
+                },
+            }
+        }
+        cells = self._run([median_k(3.0)], data)
+        assert cells["outlier"].status == ANOMALY
+        assert cells["peer_a"].status == OK
 
     def test_invalid_points_are_ignored(self) -> None:
         data = {
@@ -353,3 +539,10 @@ class TestLookupCheckPrecedence:
 
     def test_no_config_means_no_checks(self) -> None:
         assert _lookup_check(self._problem({}), "forward", "agreement/tgv") == []
+
+
+def test_max_error_at_one_sweep_value():
+    summary = ForwardSummary(errs_by_pval={"32": 0.08, "64": 0.02, "128": 0.005})
+    assert max_error(0.05)(summary) is not None
+    assert max_error(0.05, at=64)(summary) is None
+    assert max_error(0.01, at=64)(summary) is not None

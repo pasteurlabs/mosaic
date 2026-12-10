@@ -6,9 +6,12 @@
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 
 import pytest
 
+from mosaic.benchmarks.core.config import discover_solvers
 from mosaic.benchmarks.problems import PROBLEMS, get_config
 
 
@@ -23,6 +26,46 @@ def test_all_problems_load():
     for name in PROBLEMS:
         cfg = get_config(name)
         assert cfg.name == name
+
+
+def test_discover_solvers_reads_mosaic_yaml(tmp_path):
+    """A solver is a directory with a mosaic.yaml next to its tesseract_config.yaml."""
+    solver = tmp_path / "my-solver"
+    solver.mkdir()
+    (solver / "tesseract_config.yaml").write_text(
+        "name: my_solver_image\ndescription: Solves it.\n"
+    )
+    (solver / "mosaic.yaml").write_text("name: My Solver\nbackend: jax\n")
+    plain = tmp_path / "plain-tesseract"
+    plain.mkdir()
+    (plain / "tesseract_config.yaml").write_text("name: plain\n")
+
+    specs = discover_solvers(tmp_path)
+
+    assert list(specs) == ["my_solver"]
+    spec = specs["my_solver"]
+    assert (spec.name, spec.backend) == ("My Solver", "jax")
+    assert spec.image_tag == "my_solver_image:latest"
+    assert spec.description == "Solves it."
+
+
+def test_problems_load_without_mosaic_shared():
+    """The harness imports ``mosaic.mosaic_shared``; only solvers import ``mosaic_shared``.
+
+    The registry skips a problem config that fails to import, so import each
+    one directly.
+    """
+    code = (
+        "import importlib, sys\n"
+        "sys.modules['mosaic_shared'] = None\n"
+        "from mosaic.benchmarks.problems import _candidate_module_paths\n"
+        "for name in _candidate_module_paths():\n"
+        "    importlib.import_module(name)\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
 
 
 def test_solver_required_fields(problem_config):
@@ -72,6 +115,25 @@ def test_exclusion_keys_are_strings(problem_config):
             assert isinstance(exc_val, Exclusion), (
                 f"{solver_name}: exclusion val {exc_val!r} is not an Exclusion"
             )
+
+
+def test_exclusion_keys_match_experiments(problem_config):
+    """Every exclusion key names a registered experiment or a prefix of one."""
+    experiments = problem_config.experiments
+    for solver_name, per_exp in problem_config.exclusions.items():
+        for exc_key in per_exp:
+            assert any(
+                key == exc_key or key.startswith(f"{exc_key}/") for key in experiments
+            ), f"{solver_name}: exclusion key {exc_key!r} matches no experiment"
+
+
+def test_indicative_metrics_name_experiments_and_metrics(problem_config):
+    """Every indicative-metric override names a registered experiment and a known metric."""
+    from mosaic.benchmarks.core.status import METRIC_SPECS
+
+    for label, metrics in problem_config.indicative_metrics.items():
+        assert label in problem_config.experiments, label
+        assert set(metrics) <= METRIC_SPECS.keys(), (label, metrics)
 
 
 def test_unknown_problem_raises():
@@ -134,4 +196,84 @@ def test_every_experiment_resolves_a_status_check(problem_config):
         f"no status check, so they publish ok for any solver returning finite "
         f"numbers: {', '.join(ungated)}. Configure a check for the suite, or "
         f"list each in _UNGATED_BY_DESIGN with a reason."
+    )
+
+
+#: Experiments whose resolved checks are looser than their suite default. The
+#: reason for each belongs in a comment at the override.
+_LOOSENED_BY_DESIGN: frozenset[str] = frozenset(
+    {
+        "ns-grid/forward/agreement/multimode",
+        "ns-grid/forward/cylinder",
+        "ns-grid/forward/kolmogorov",
+        "ns-grid/forward/kolmogorov_laminar",
+        "ns-grid/optimization/drag_opt",
+    }
+)
+
+#: Whether raising each built-in factory's thresholds lets more results pass.
+_LOOSER_WHEN_HIGHER: dict[str, bool] = {
+    "median_k": True,
+    "max_error": True,
+    "max_peer_k": True,
+    "min_cosine": False,
+    "max_rel_err": True,
+    "rel_err_peer_outlier": True,
+    "max_final_ratio": True,
+}
+
+
+def _thresholds(check) -> tuple[str, dict] | None:
+    """Factory name and captured thresholds of a built-in check, or None."""
+    factory, _, local = check.__qualname__.partition(".<locals>.")
+    if not local:
+        return None
+    cells = check.__closure__ or ()
+    return factory, {
+        name: cell.cell_contents
+        for name, cell in zip(check.__code__.co_freevars, cells, strict=True)
+    }
+
+
+def _loosens(default: list, override: list) -> bool:
+    """Whether *override* drops a check of *default* or moves one toward passing."""
+    built_in = dict(t for t in map(_thresholds, override) if t)
+    for check in default:
+        spec = _thresholds(check)
+        if spec is None:
+            if check not in override:
+                return True
+            continue
+        factory, params = spec
+        if factory not in built_in:
+            return True
+        sign = 1 if _LOOSER_WHEN_HIGHER[factory] else -1
+        for k, v in params.items():
+            w = built_in[factory][k]
+            numeric = isinstance(v, int | float) and isinstance(w, int | float)
+            # A changed non-numeric parameter, e.g. max_error's ``at``, narrows
+            # what the check judges.
+            if (numeric and sign * (w - v) > 0) or (not numeric and w != v):
+                return True
+    return False
+
+
+def test_loosened_status_checks_are_deliberate(problem_config):
+    """Overrides replace the suite default, so loosening it must be opt-in."""
+    from mosaic.benchmarks.core.status import _lookup_check
+    from mosaic.benchmarks.core.status_checks import normalize
+
+    loosened = []
+    for key in sorted(problem_config.experiments):
+        suite, _, experiment = key.partition("/")
+        if f"{problem_config.name}/{key}" in _LOOSENED_BY_DESIGN:
+            continue
+        default = normalize(problem_config.status_checks.get(suite))
+        if _loosens(default, _lookup_check(problem_config, suite, experiment)):
+            loosened.append(key)
+
+    assert not loosened, (
+        f"{problem_config.name} loosens its suite-default status checks on "
+        f"{', '.join(loosened)}. Give the reason in a comment at the override "
+        f"and list each in _LOOSENED_BY_DESIGN, or keep the default checks."
     )

@@ -12,6 +12,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol
 
+from .interventions import DOMAIN_SETUPS, InterventionRecord, parse_record
+
 log = logging.getLogger(__name__)
 
 
@@ -28,7 +30,10 @@ class ExclusionCategory(str, Enum):
 
     ``CATEGORICAL`` is permanent (excluded from the campaign-score denominator);
     all others count as "work to do". ``ANOMALY_EXPLAINED`` is a display-only
-    annotation — the solver still runs.
+    annotation — the solver still runs. It documents a method-intrinsic cause
+    for a cell that trips a quality check and never changes the cell's status
+    or score; an explanation on a cell that passes is reported as unused.
+    Describe the mechanism without quoting measured numbers.
     """
 
     CATEGORICAL = "categorical"
@@ -164,6 +169,10 @@ class Problem:
     make_inputs: Callable | None = None  # (solver_name, ic, **physics) → dict
     exclusions: dict[str, dict[str, Exclusion]] = field(default_factory=dict)
     status_checks: dict[str, list] = field(default_factory=dict)
+    # "<suite>/<experiment>" -> metrics (keys of status.METRIC_SPECS) whose
+    # run-to-run shifts are reported as indicative rather than firm, for
+    # experiments where they depend on the optimizer's path.
+    indicative_metrics: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     # ── Experiment-time deps (threaded into Experiment.fn closures) ─────
     make_ic: dict = field(default_factory=dict)
@@ -254,6 +263,10 @@ class Problem:
             return params["plot_descriptions"].get(experiment, "")
         return params.get("plot_description", "")
 
+    def get_sweep_mode(self, suite: str, experiment: str) -> str:
+        """Return the kernel's ``sweep_mode`` for (suite, experiment)."""
+        return self._exp_params(suite, experiment).get("sweep_mode", "none")
+
     def get_experiment_description(self, suite: str, experiment: str) -> str:
         """Return the short experiment description."""
         params = self._exp_params(suite, experiment)
@@ -292,9 +305,10 @@ class Problem:
 
         ``plot`` accepts a single callable or a ``{view: callable, ...}`` dict
         (each view runs independently; an exception in one is logged and
-        skipped). ``status_check`` adds per-experiment status callables on
-        top of suite-level defaults. ``plot_description`` is stored on the
-        experiment's params for ``mosaic status`` to display.
+        skipped). ``status_check`` replaces the suite-level default checks
+        for this experiment, so it must list every check that should still
+        apply. ``plot_description`` is stored on the experiment's params for
+        ``mosaic status`` to display.
 
         ``coords`` (optional) is this experiment's position in a sweep's
         parameter space (e.g. ``{"N": 32, "regime": "diffusive"}``).
@@ -423,7 +437,6 @@ class Problem:
                 "optim",
                 "jacobian",
                 "reference",
-                "reference_solver",
                 "cost",
                 "ic_key",
                 "output_key",
@@ -691,8 +704,12 @@ class Problem:
 
         # Params is the **introspection manifest** — short and metadata-only.
         # The full config lives in the lambda's closure; we only surface what
-        # status/docs actually read (plot blurb + per-experiment thresholds).
-        params: dict = {"plot_description": plot_description}
+        # status/docs actually read (plot blurb, sweep mode, per-experiment
+        # thresholds).
+        params: dict = {
+            "plot_description": plot_description,
+            "sweep_mode": kcfg.get("sweep_mode", "none"),
+        }
         if status_check:
             params["status_check"] = list(status_check)
         self.experiments[key] = Experiment(
@@ -1033,8 +1050,8 @@ class SolverSpec:
 
     Most per-solver fields (name, scheme, backend, ad_strategy, differentiable,
     uses_gpu, internal_dtype, description, doc_url) are populated by
-    :func:`discover_solvers` from the solver's ``tesseract_config.yaml`` —
-    that YAML is the ground truth, problem configs only set per-(solver,
+    :func:`discover_solvers` from the solver's ``mosaic.yaml`` and
+    ``tesseract_config.yaml`` — those files are the ground truth, problem configs only set per-(solver,
     problem) overrides (``input_overrides`` / ``exclusions`` /
     ``explained_anomalies``).
 
@@ -1061,8 +1078,7 @@ class SolverSpec:
     # for this solver (e.g. material constants, solver-specific tunables).
     uses_gpu: bool = True  # False for CPU-only solvers
     image_tag: str | None = None
-    # Set by discover_solvers to "<image_name>:latest". Used by ``--no-build``
-    # mode and by ResourceSampler for GPU bookkeeping.
+    # Set by discover_solvers to "<image_name>:latest". Used by ``--no-build`` mode.
     normalize_output: Callable | None = None
     # Optional fn(arr) -> arr applied to forward-suite outputs to convert
     # solver units back to canonical IC units before comparison.
@@ -1077,6 +1093,10 @@ class SolverSpec:
     # or "float64". Solvers that compute in float64 but return float32 outputs
     # may show lower discretisation error at the same resolution — a precision
     # advantage, not a scheme advantage.
+    record: InterventionRecord | None = None
+    # Abstraction level, interventions and setup deviations from the solver's
+    # ``mosaic.yaml`` (see :mod:`mosaic.benchmarks.core.interventions`).
+    # ``None`` when the solver has no record yet.
     # NB: per-solver exclusions and explained-anomalies live on
     # :attr:`Problem.exclusions` — a problem-level dict keyed by solver
     # name. SolverSpec is solver-identity data only.
@@ -1105,38 +1125,36 @@ class SolverSpec:
 
 
 def discover_solvers(tesseract_dir: str | Path) -> dict[str, SolverSpec]:
-    """Auto-discover solvers from ``tesseract_config.yaml`` files.
+    """Auto-discover solvers from their ``mosaic.yaml`` files.
 
-    Scans *tesseract_dir* for subdirectories containing a
-    ``tesseract_config.yaml`` with a ``metadata.mosaic:`` block and builds a
-    :class:`SolverSpec` for each.  This allows new solver contributions to be
-    picked up automatically without editing the problem config Python file.
+    Scans *tesseract_dir* for subdirectories containing a ``mosaic.yaml``
+    next to the ``tesseract_config.yaml`` and builds a :class:`SolverSpec` for
+    each.  This allows new solver contributions to be picked up automatically
+    without editing the problem config Python file.
 
-    The block lives under ``metadata:`` because tesseract_core's
-    ``TesseractConfig`` rejects unknown top-level keys (``extra="forbid"``).
-    ``metadata`` is a free-form ``dict[str, Any]`` per upstream's schema.
-
-    Supported keys (all optional except ``name``):
+    ``mosaic.yaml`` describes the solver to the benchmark and is kept apart
+    from ``tesseract_config.yaml``, so that a copied solver directory builds
+    without it. Supported keys (all optional except ``name``):
 
     .. code-block:: yaml
 
-        # Top-level YAML: two-sentence summary used by Mosaic.
-        description: >
-          One- or two-sentence solver summary covering method and gradient strategy.
+        name: JAX-FEM                       # display name (required)
+        backend: jax                        # runtime: jax, pytorch, julia, cpp, warp, fenics, firedrake
+        family: fem                         # solver family for grouped styling
+        scheme: "FEM HEX8"                  # numerical scheme tag
+        discretization: FE                  # FD | FV | FE | LBM | Spectral
+        numerics: "Direct (UMFPACK)"        # short numerics description
+        ad_strategy: autodiff               # autodiff | adjoint | hybrid | null
+        differentiable: true                # explicit VJP flag
+        uses_gpu: true
+        internal_dtype: float32
+        doc_url: "https://..."              # upstream docs link
+        abstraction: framework              # intervention record, see
+        interventions: []                   # mosaic.benchmarks.core.interventions
+        deviations: []
 
-        metadata:
-          mosaic:
-            name: JAX-FEM                       # display name (required)
-            backend: jax                        # runtime: jax, pytorch, julia, cpp, warp, fenics, firedrake
-            family: fem                         # solver family for grouped styling
-            scheme: "FEM HEX8"                  # numerical scheme tag
-            discretization: FE                  # FD | FV | FE | LBM | Spectral
-            numerics: "Direct (UMFPACK)"        # short numerics description
-            ad_strategy: autodiff               # autodiff | adjoint | hybrid | null
-            differentiable: true                # explicit VJP flag
-            uses_gpu: true
-            internal_dtype: float32
-            doc_url: "https://..."              # upstream docs link
+    The image name and the one- or two-sentence ``description`` (method and
+    gradient strategy) come from ``tesseract_config.yaml``.
 
     Note: ``color`` / ``linestyle`` / ``marker`` are *not* read from YAML —
     plot styling lives in :mod:`mosaic.benchmarks.problems.shared.plots.solver_styles` and is
@@ -1163,38 +1181,38 @@ def discover_solvers(tesseract_dir: str | Path) -> dict[str, SolverSpec]:
 
     import warnings
 
-    for solver_dir in sorted(tesseract_dir.iterdir()):
-        config_path = solver_dir / "tesseract_config.yaml"
-        if not config_path.exists():
-            continue
+    def _load(path: Path) -> dict | None:
         try:
-            with open(config_path) as f:
+            with open(path, encoding="utf-8") as f:
                 doc = yaml.safe_load(f)
         except Exception as exc:
-            warnings.warn(
-                f"Solver discovery: cannot parse {config_path}: {exc}",
-                stacklevel=2,
-            )
-            continue
+            warnings.warn(f"Solver discovery: cannot parse {path}: {exc}", stacklevel=3)
+            return None
         if not isinstance(doc, dict):
             warnings.warn(
-                f"Solver discovery: {config_path} is not a YAML mapping — skipping",
-                stacklevel=2,
+                f"Solver discovery: {path} is not a YAML mapping — skipping",
+                stacklevel=3,
             )
+            return None
+        return doc
+
+    for solver_dir in sorted(tesseract_dir.iterdir()):
+        meta_path = solver_dir / "mosaic.yaml"
+        config_path = solver_dir / "tesseract_config.yaml"
+        if not meta_path.exists() or not config_path.exists():
+            # No mosaic.yaml — not a Mosaic solver, skip silently
             continue
-        metadata = doc.get("metadata") or {}
-        meta = metadata.get("mosaic") if isinstance(metadata, dict) else None
-        if not isinstance(meta, dict):
-            # No mosaic: block — not a Mosaic solver, skip silently
+        meta, doc = _load(meta_path), _load(config_path)
+        if meta is None or doc is None:
             continue
         if not meta.get("name"):
             warnings.warn(
-                f"Solver discovery: {config_path} has a mosaic: block but no "
-                f"mosaic.name — skipping. Add 'name: \"My Solver\"' to the mosaic: block.",
+                f"Solver discovery: {meta_path} has no name — skipping. "
+                f"Add 'name: \"My Solver\"' to it.",
                 stacklevel=2,
             )
             continue
-        # Build the SolverSpec from the mosaic: block.
+        # Build the SolverSpec from mosaic.yaml.
         dir_name = solver_dir.name
         solver_key = dir_name.replace("-", "_")
         image_name = doc.get("name", dir_name)
@@ -1206,6 +1224,14 @@ def discover_solvers(tesseract_dir: str | Path) -> dict[str, SolverSpec]:
             # a trailing newline that callers don't want. Strip it.
             val = _meta.get(key, default)
             return val.strip() if isinstance(val, str) else val
+
+        record, problems = parse_record(
+            meta,
+            DOMAIN_SETUPS.get(tesseract_dir.name),
+            where=str(meta_path),
+        )
+        for msg in problems:
+            warnings.warn(f"Solver discovery: {msg}", stacklevel=2)
 
         # Color / linestyle / marker are presentation-only; they live in
         # ``mosaic.benchmarks.problems.shared.plots.solver_styles`` and are applied by each
@@ -1224,11 +1250,12 @@ def discover_solvers(tesseract_dir: str | Path) -> dict[str, SolverSpec]:
             differentiable=meta.get("differentiable"),
             uses_gpu=meta.get("uses_gpu", True),
             internal_dtype=meta.get("internal_dtype", "float32"),
-            # Per-solver description lives at the YAML's top level; it doubles as
+            # The description lives in tesseract_config.yaml; it doubles as
             # the container description shown by ``tesseract info``.
             description=(doc.get("description") or "").strip(),
             doc_url=_txt("doc_url"),
             image_tag=f"{image_name}:latest",
+            record=record,
         )
     log.info("Discovered %d solver(s) in %s", len(solvers), tesseract_dir)
     return solvers

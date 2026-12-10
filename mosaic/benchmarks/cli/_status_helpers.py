@@ -132,7 +132,7 @@ def _status_emit_snapshot(
         try:
             cfg = get_config(problem)
         except Exception as exc:
-            print_warn(f"{problem}: {exc}")
+            typer.echo(f"[WARN] {problem}: {exc}", err=True)
             continue
         statuses.append(collect_status(cfg, suites=suite_list))
     if output_format == "json":
@@ -196,7 +196,7 @@ def _status_render_cell(cell: Any) -> str:
     if cell.status == OK:
         label = "ok"
     elif cell.status == ANOMALY:
-        label = "anom"
+        label = "anomⁱ" if cell.explanation else "anom"
     elif cell.status == FAILED:
         label = "fail"
     elif cell.status == NOT_RUN:
@@ -258,7 +258,11 @@ def _status_collect_failures(problem: str, st: Any) -> list[tuple]:
                         row.label,
                         solver,
                         cell.status,
-                        cell.reason,
+                        (
+                            f"{cell.reason} (documented cause: {cell.explanation})"
+                            if cell.explanation
+                            else cell.reason
+                        ),
                         getattr(cell, "stale", False),
                     )
                 )
