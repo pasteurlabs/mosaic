@@ -32,10 +32,15 @@ Experiments are written as small *kernels* decorated with
 ``run_agreement``, …) live under ``mosaic.benchmarks.problems.shared``.
 """
 
+from typing import TYPE_CHECKING
+
 from mosaic.benchmarks.core.config import IcSpec, Problem, SolverSpec
 from mosaic.benchmarks.core.images import get_solver_image, list_solvers
-from mosaic.benchmarks.problems import PROBLEMS, get_config
-from mosaic.benchmarks.problems.shared import cost, forward, gradient, optimization
+from mosaic.benchmarks.problems import get_config
+
+if TYPE_CHECKING:
+    from mosaic.benchmarks.problems import PROBLEMS
+    from mosaic.benchmarks.problems.shared import cost, forward, gradient, optimization
 
 __all__ = [
     # Problem registry
@@ -53,3 +58,23 @@ __all__ = [
     "list_solvers",
     "optimization",
 ]
+
+# The suite modules import JAX, and ``PROBLEMS`` imports every problem config,
+# so they load on first access instead of with the package (#58).
+_LAZY_IMPORTS = {
+    "mosaic.benchmarks.problems": ("PROBLEMS",),
+    "mosaic.benchmarks.problems.shared": (
+        "cost",
+        "forward",
+        "gradient",
+        "optimization",
+    ),
+}
+
+
+def __getattr__(name: str) -> object:
+    for module, names in _LAZY_IMPORTS.items():
+        if name in names:
+            # Same as ``from module import name``, which also imports submodules.
+            return getattr(__import__(module, fromlist=[name]), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
