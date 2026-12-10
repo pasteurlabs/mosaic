@@ -78,6 +78,18 @@ def test_rerun_updates_only_its_solvers(merge):
     }
 
 
+def test_each_solver_keeps_its_container_thread_env(merge):
+    cpu_node = {
+        **CPU_NODE,
+        "container_thread_env": {"FEniCS": {"OMP_NUM_THREADS": "1"}},
+    }
+    gpu_node = {**GPU_NODE, "container_thread_env": {"JAX-FEM": {}}}
+    merged = merge(_result(cpu_node, "FEniCS"), _result(gpu_node, "JAX-FEM"))
+    hw = hardware_by_solver(merged)
+    assert hw["FEniCS"]["container_thread_env"]["FEniCS"] == {"OMP_NUM_THREADS": "1"}
+    assert hw["JAX-FEM"]["container_thread_env"]["JAX-FEM"] == {}
+
+
 def test_other_extras_are_kept(merge):
     cpu = _result(CPU_NODE, "FEniCS")
     cpu["extras"]["_isolation_note"] = "note"

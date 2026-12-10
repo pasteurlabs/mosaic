@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import textwrap
 
 import pytest
 
@@ -74,3 +75,56 @@ def test_run_help_exposes_continue_flag():
     assert "--continue" in result.stdout, (
         f"--continue flag missing from `mosaic run --help`:\n{result.stdout}"
     )
+
+
+# Imported by the harness, but only needed once a command does real work.
+# Loading them at startup made every invocation, including ``--help``, take
+# seconds (#58).
+_HEAVY_MODULES = ("jax", "pandas", "altair", "scipy", "optax", "tesseract_core")
+
+
+def test_cli_help_does_not_import_heavy_modules():
+    """``mosaic --help`` must not import JAX, pandas, altair and friends."""
+    code = textwrap.dedent(
+        f"""
+        import sys
+        from mosaic.benchmarks.cli import app
+
+        try:
+            app(["--help"], prog_name="mosaic")
+        except SystemExit:
+            pass
+        loaded = [m for m in {_HEAVY_MODULES!r} if m in sys.modules]
+        print("heavy modules:", *loaded)
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=_NO_COLOR_ENV,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Usage:" in result.stdout
+    loaded = result.stdout.rsplit("heavy modules:", 1)[1].split()
+    assert not loaded, f"imported by mosaic --help: {loaded}"
+
+
+def test_lazy_exports_still_resolve():
+    """The names that are now loaded on first access keep working."""
+    import mosaic
+    from mosaic.benchmarks import cli, problems
+    from mosaic.benchmarks.core import images, runner
+    from mosaic.benchmarks.problems.shared import cost
+
+    assert mosaic.cost is cost
+    assert mosaic.get_solver_image is images.get_solver_image
+    assert mosaic.list_solvers is images.list_solvers
+    assert mosaic.PROBLEMS == problems.PROBLEMS == problems.problem_names()
+    assert len(problems.PROBLEMS) >= 4
+    assert cli.build_all is runner.build_all
+    assert cli.run_suite is runner.run_suite
+    with pytest.raises(AttributeError):
+        _ = mosaic.not_an_attribute

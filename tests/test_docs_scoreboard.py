@@ -278,6 +278,60 @@ def test_cost_compares_solvers_on_their_configured_device(tmp_path: Path) -> Non
     assert "measured on Tesla T4" in html
 
 
+def test_cpu_group_names_its_cpu_and_cores(tmp_path: Path) -> None:
+    """In CI the CPU solvers run on their own node, which the CPU group's note
+    names, with the cores each solver kept busy on hover."""
+    _snapshot(tmp_path, [_row("cost/spatial_cost", {s: _cell() for s in SOLVERS})])
+    d = tmp_path / "ns-grid" / "cost" / "spatial_cost"
+    d.mkdir(parents=True)
+    t4 = {"gpus": ["Tesla T4, 16384 MiB"], "cpu": "AMD EPYC 7V12 64-Core Processor"}
+    epyc = {"cpu": "AMD EPYC 7763 64-Core Processor", "cpu_physical_cores": 8}
+    rows = [_timing(s, t, 0.01) for s, t in zip(SOLVERS, (1.0, 2.0, 4.0), strict=True)]
+    rows[2]["metrics"]["cpu_busy_mean"] = 3.24
+    data = {
+        "results": rows,
+        "extras": {"hardware_by_solver": {"PhiFlow": t4, "XLB": t4, "PICT": epyc}},
+    }
+    (d / "result.json").write_text(json.dumps(data))
+    meta = {
+        "ns-grid": {
+            **META["ns-grid"],
+            "PICT": {"display": "PICT", "anchor": "", "gpu": False},
+        }
+    }
+    setup = _setup(scoreboard.compute(tmp_path, meta), "ns-2d-periodic")
+    assert setup["cpu_model"] == "AMD EPYC 7763 (8 cores)"
+    html = scoreboard.render_setup(setup)
+    assert "fastest GPU solver, measured on Tesla T4" in html
+    assert "fastest CPU solver, measured on AMD EPYC 7763 (8 cores)" in html
+    assert "Average CPU use 3.2 cores" in html
+
+    # The results page's provenance callout names both machines.
+    page = generate_results.generate_qmd_for_setup(
+        next(s for s in scoreboard.setups() if s["key"] == "ns-2d-periodic"),
+        {},
+        "today",
+        {"setups": [setup]},
+    )
+    assert (
+        "For the timings on this page, GPU solvers ran on Tesla T4 and CPU solvers"
+        " ran on AMD EPYC 7763 (8 cores)." in page
+    )
+
+
+def test_older_results_without_a_cpu_record_add_no_note(periodic: dict) -> None:
+    assert periodic["cpu_model"] == ""
+    html = scoreboard.render_setup(periodic)
+    assert "Average CPU use" not in html
+    page = generate_results.generate_qmd_for_setup(
+        next(s for s in scoreboard.setups() if s["key"] == "ns-2d-periodic"),
+        {},
+        "today",
+        {"setups": [periodic]},
+    )
+    assert "For the timings on this page, GPU solvers ran on Tesla T4." in page
+
+
 def test_cost_compares_every_pass_at_one_size(tmp_path: Path) -> None:
     """One N for the forward and VJP columns; a solver that completed fewer
     than half the sizes is left out of the comparison."""

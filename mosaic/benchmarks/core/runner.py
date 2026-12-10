@@ -68,6 +68,7 @@ from .console import (  # noqa: E402
     print_skip,
     print_warn,
 )
+from .hardware import record_container_thread_env  # noqa: E402
 from .memory import container_id_from_tesseract, gpu_count  # noqa: E402
 from .resources import container_memory_args  # noqa: E402
 
@@ -192,7 +193,9 @@ def _tracked_tesseract(tag: str, gpus: object, docker_args: object):
         timeout=MOSAIC_TESSERACT_TIMEOUT_TUPLE,
     )
     t.__enter__()
-    container_name = t.container_info().name
+    container = t.container_info()
+    container_name = container.name
+    record_container_thread_env(tag, container.attrs.get("Config", {}).get("Env"))
     if container_name:
         with _live_containers_lock:
             _live_containers.add(container_name)

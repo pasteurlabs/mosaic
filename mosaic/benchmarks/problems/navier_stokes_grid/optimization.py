@@ -31,6 +31,7 @@ import numpy as np
 from tesseract_jax import apply_tesseract
 
 from mosaic.benchmarks.core.experiment import KernelContext, kernel
+from mosaic.benchmarks.core.hardware import get_hardware_info
 from mosaic.benchmarks.core.io import (
     PartialResultWriter,
     save_npz_merged,
@@ -367,7 +368,11 @@ def _drag_opt_aggregate(
         sweep_key=None,
         sweep_values=None,
         results=_flatten_by_solver(by_solver, None),
-        extras={"run_name": run_name, "U_mean": U_mean},
+        extras={
+            "run_name": run_name,
+            "U_mean": U_mean,
+            "hardware": get_hardware_info(_kw.get("tags")),
+        },
     )
 
 
