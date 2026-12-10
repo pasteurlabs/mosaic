@@ -567,9 +567,7 @@ def apply(inputs: InputSchema) -> OutputSchema:
     )
 
     args = (pts, cells, dm, dv, nm, nv, inputs.E_max, inputs.nu, inputs.xmin)
-    J = mpi.run(
-        _compliance, rho_values, *args, inputs.penal, processes=_processes(pts)
-    )
+    J = mpi.run(_compliance, rho_values, *args, inputs.penal, processes=_processes(pts))
     return OutputSchema(compliance=np.float32(J))
 
 
