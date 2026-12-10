@@ -33,9 +33,10 @@ Solvers with additional material parameters (k_max, p_exp) should subclass
 """
 
 import numpy as np
-from mosaic_shared.schema_types import HexMesh, MeshBC, MeshDirichletBC, MeshNeumannBC
 from pydantic import BaseModel, Field
 from tesseract_core.runtime import Array, Float32
+
+from ...schema_types import HexMesh, MeshBC, MeshDirichletBC, MeshNeumannBC
 
 
 class InputSchema(BaseModel):

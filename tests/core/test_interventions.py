@@ -18,9 +18,7 @@ from mosaic.benchmarks.core.interventions import (
     parse_record,
 )
 
-TESSERACT_DIRS = sorted(
-    p.parent for p in TESSERACTS_DIR.glob("*/*/tesseract_config.yaml")
-)
+TESSERACT_DIRS = sorted(p.parent for p in TESSERACTS_DIR.glob("*/*/mosaic.yaml"))
 
 
 def _name(d: Path) -> str:
@@ -199,8 +197,8 @@ def test_unknown_necessity_needs_no_consequence_or_evidence() -> None:
 def _tesseract(tmp_path: Path, meta: dict, source: str) -> Path:
     d = tmp_path / "navier-stokes-grid" / "solver"
     d.mkdir(parents=True)
-    doc = {"name": "solver", "metadata": {"mosaic": {"name": "S", **meta}}}
-    (d / "tesseract_config.yaml").write_text(yaml.safe_dump(doc))
+    (d / "tesseract_config.yaml").write_text(yaml.safe_dump({"name": "solver"}))
+    (d / "mosaic.yaml").write_text(yaml.safe_dump({"name": "S", **meta}))
     (d / "tesseract_api.py").write_text(source)
     return d
 

@@ -17,6 +17,14 @@ Quick start::
     tags = {"exponax": "exponax:latest", ...}
     results = cfg.experiments["gradient/fd_check"].fn(cfg, tags)
 
+Published solver images::
+
+    from mosaic import get_solver_image, list_solvers
+
+    list_solvers()  # ["navier-stokes-grid/exponax", ...]
+    get_solver_image("navier-stokes-grid/exponax")
+    # "ghcr.io/pasteurlabs/mosaic/exponax_navier_stokes_grid:..."
+
 Experiments are written as small *kernels* decorated with
 :func:`mosaic.benchmarks.core.experiment.experiment` and registered on a
 :class:`Problem` via :meth:`Problem.add_experiment`. Per-suite kernels
@@ -31,6 +39,7 @@ from mosaic.benchmarks.core.config import IcSpec, Problem, SolverSpec
 from mosaic.benchmarks.problems import get_config
 
 if TYPE_CHECKING:
+    from mosaic.benchmarks.core.images import get_solver_image, list_solvers
     from mosaic.benchmarks.problems import PROBLEMS
     from mosaic.benchmarks.problems.shared import cost, forward, gradient, optimization
 
@@ -45,13 +54,17 @@ __all__ = [
     # Evaluation suites
     "forward",
     "get_config",
+    "get_solver_image",
     "gradient",
+    "list_solvers",
     "optimization",
 ]
 
-# The suite modules import JAX, and ``PROBLEMS`` imports every problem config,
-# so they load on first access instead of with the package (#58).
+# The suite modules import JAX, ``PROBLEMS`` imports every problem config, and
+# the image helpers import PyYAML, so they load on first access instead of with
+# the package (#58).
 _SUITE_MODULES = ("cost", "forward", "gradient", "optimization")
+_IMAGE_FUNCTIONS = ("get_solver_image", "list_solvers")
 
 
 def __getattr__(name: str) -> object:
@@ -61,4 +74,8 @@ def __getattr__(name: str) -> object:
         from mosaic.benchmarks.problems import problem_names
 
         return problem_names()
+    if name in _IMAGE_FUNCTIONS:
+        from mosaic.benchmarks.core import images
+
+        return getattr(images, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

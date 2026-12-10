@@ -105,10 +105,12 @@ def test_lazy_exports_still_resolve():
     """The names that are now loaded on first access keep working."""
     import mosaic
     from mosaic.benchmarks import cli, problems
-    from mosaic.benchmarks.core import runner
+    from mosaic.benchmarks.core import images, runner
     from mosaic.benchmarks.problems.shared import cost
 
     assert mosaic.cost is cost
+    assert mosaic.get_solver_image is images.get_solver_image
+    assert mosaic.list_solvers is images.list_solvers
     assert mosaic.PROBLEMS == problems.PROBLEMS == problems.problem_names()
     assert len(problems.PROBLEMS) >= 4
     assert cli.build_all is runner.build_all
