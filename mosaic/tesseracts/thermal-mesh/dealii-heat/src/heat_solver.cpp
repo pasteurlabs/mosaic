@@ -5,6 +5,10 @@
 //
 // Usage:
 //   heat_solver <input.json>
+//   mpirun -n P heat_solver --serve
+//
+// The mesh is a parallel::shared::Triangulation, so every process holds all
+// cells and assembles the ones it owns.
 //
 // Inputs (read from input.json):
 //   nx, ny, nz         : structured hex grid counts
@@ -20,26 +24,27 @@
 //   temperature.npy    : float32 array, length n_nodes, ordered (iz,iy,ix)
 //   compliance.txt     : single scalar C
 
+#include <deal.II/base/index_set.h>
 #include <deal.II/base/quadrature_lib.h>
+#include <deal.II/distributed/shared_tria.h>
 #include <deal.II/dofs/dof_handler.h>
 #include <deal.II/dofs/dof_tools.h>
 #include <deal.II/fe/fe_q.h>
 #include <deal.II/fe/fe_values.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/grid/tria.h>
+#include <deal.II/lac/affine_constraints.h>
 #include <deal.II/lac/dynamic_sparsity_pattern.h>
-#include <deal.II/lac/precondition.h>
 #include <deal.II/lac/solver_cg.h>
-#include <deal.II/lac/sparse_matrix.h>
-#include <deal.II/lac/sparsity_pattern.h>
+#include <deal.II/lac/sparsity_tools.h>
 #include <deal.II/lac/vector.h>
 #include <deal.II/lac/trilinos_sparse_matrix.h>
 #include <deal.II/lac/trilinos_precondition.h>
+#include <deal.II/lac/trilinos_vector.h>
 #include <deal.II/base/mpi.h>
-#include <deal.II/numerics/matrix_tools.h>
-#include <deal.II/numerics/vector_tools.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -48,6 +53,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if __has_include(<nlohmann/json.hpp>)
@@ -185,7 +191,13 @@ static void run(const std::string& input_path) {
 
 
     // ---- Build deal.II mesh -------------------------------------------------
-    Triangulation<3> tria;
+    const MPI_Comm comm = MPI_COMM_WORLD;
+    // Every process builds the whole mesh. Z-order partitioning is cheap,
+    // while METIS made building the mesh at nx = 512 three times slower on
+    // four processes than on one.
+    parallel::shared::Triangulation<3> tria(
+        comm, Triangulation<3>::none, false,
+        parallel::shared::Triangulation<3>::partition_zorder);
     GridGenerator::subdivided_hyper_rectangle(
         tria,
         {static_cast<unsigned int>(nx),
@@ -199,18 +211,19 @@ static void run(const std::string& input_path) {
     DoFHandler<3> dof_handler(tria);
     dof_handler.distribute_dofs(fe);
     const unsigned int n_dofs = dof_handler.n_dofs();
+    const IndexSet locally_owned = dof_handler.locally_owned_dofs();
+    const IndexSet locally_relevant =
+        DoFTools::extract_locally_relevant_dofs(dof_handler);
 
     // ---- Map deal.II DOF index → Python node index --------------------------
-    // Use support point coordinates to infer (ix,iy,iz).
-    std::vector<Point<3>> support_pts(n_dofs);
-    DoFTools::map_dofs_to_support_points(MappingQ1<3>(), dof_handler, support_pts);
-
+    // Every process holds all cells, so the vertices of all cells give the
+    // Python node of every DOF.
     std::vector<int> dof_to_py(n_dofs);
-    for (unsigned int d = 0; d < n_dofs; ++d) {
-        int ix = static_cast<int>(std::round(support_pts[d][0] / dx));
-        int iy = static_cast<int>(std::round(support_pts[d][1] / dy));
-        int iz = static_cast<int>(std::round(support_pts[d][2] / dz));
-        dof_to_py[d] = node_idx(ix, iy, iz, nx, ny);
+    for (const auto& cell : dof_handler.active_cell_iterators()) {
+        for (unsigned int v = 0; v < cell->n_vertices(); ++v) {
+            dof_to_py[cell->vertex_dof_index(v, 0)] =
+                coord_to_py_node(cell->vertex(v), dx, dy, dz, nx, ny);
+        }
     }
 
     // Inverse map: Python node → deal.II DOF index (Q1: 1-to-1)
@@ -221,15 +234,29 @@ static void run(const std::string& input_path) {
             py_to_dof[py] = static_cast<int>(d);
     }
 
-    // ---- Sparsity / system objects ------------------------------------------
-    DynamicSparsityPattern dsp(n_dofs);
-    DoFTools::make_sparsity_pattern(dof_handler, dsp);
-    SparsityPattern sparsity;
-    sparsity.copy_from(dsp);
+    // ---- Dirichlet BCs as constraints, which the assembly applies -----------
+    AffineConstraints<double> constraints(locally_owned, locally_relevant);
+    for (int py_node = 0; py_node < static_cast<int>(d_mask.size()); ++py_node) {
+        int grp = d_mask[py_node];
+        if (grp <= 0 || grp > static_cast<int>(d_values.size())) continue;
+        int dof = py_to_dof[py_node];
+        if (dof >= 0 && locally_relevant.is_element(dof)) {
+            constraints.add_line(dof);
+            constraints.set_inhomogeneity(dof, d_values[grp - 1][0]);
+        }
+    }
+    constraints.close();
 
-    SparseMatrix<double> system_matrix(sparsity);
-    Vector<double>       system_rhs(n_dofs);
-    Vector<double>       solution(n_dofs);
+    // ---- Sparsity / system objects ------------------------------------------
+    DynamicSparsityPattern dsp(locally_relevant);
+    DoFTools::make_sparsity_pattern(dof_handler, dsp, constraints, false);
+    SparsityTools::distribute_sparsity_pattern(
+        dsp, locally_owned, comm, locally_relevant);
+
+    TrilinosWrappers::SparseMatrix system_matrix;
+    system_matrix.reinit(locally_owned, locally_owned, dsp, comm);
+    TrilinosWrappers::MPI::Vector system_rhs(locally_owned, comm);
+    TrilinosWrappers::MPI::Vector solution(locally_owned, comm);
 
     // ---- Quadrature ---------------------------------------------------------
     const QGauss<3> q_vol(2);
@@ -248,8 +275,8 @@ static void run(const std::string& input_path) {
 
 
     // ---- Assembly -----------------------------------------------------------
-    int deallii_cell_idx = 0;
     for (const auto& cell : dof_handler.active_cell_iterators()) {
+        if (!cell->is_locally_owned()) continue;
         fev.reinit(cell);
         cell_mat     = 0.0;
         cell_rhs_vec = 0.0;
@@ -295,43 +322,32 @@ static void run(const std::string& input_path) {
         }
 
         cell->get_dof_indices(local_dof_idx);
-        for (unsigned int i = 0; i < dpc; ++i) {
-            for (unsigned int j = 0; j < dpc; ++j)
-                system_matrix.add(local_dof_idx[i], local_dof_idx[j], cell_mat(i, j));
-            system_rhs(local_dof_idx[i]) += cell_rhs_vec(i);
-        }
-        ++deallii_cell_idx;
+        constraints.distribute_local_to_global(
+            cell_mat, cell_rhs_vec, local_dof_idx, system_matrix, system_rhs);
     }
-
-
-    // ---- Apply Dirichlet BCs via MatrixTools --------------------------------
-    std::map<types::global_dof_index, double> bv;
-    for (int py_node = 0; py_node < static_cast<int>(d_mask.size()); ++py_node) {
-        int grp = d_mask[py_node];
-        if (grp <= 0 || grp > static_cast<int>(d_values.size())) continue;
-        int dof = py_to_dof[py_node];
-        if (dof >= 0)
-            bv[static_cast<types::global_dof_index>(dof)] = d_values[grp - 1][0];
-    }
-    MatrixTools::apply_boundary_values(bv, system_matrix, solution, system_rhs);
+    system_matrix.compress(VectorOperation::add);
+    system_rhs.compress(VectorOperation::add);
 
 
     // ---- Solve CG -----------------------------------------------------------
     // Algebraic multigrid (Trilinos ML) instead of SSOR: the forward checks are
     // unchanged, and the solve is faster from nx = 256 on (2.4x at nx = 1024).
-    TrilinosWrappers::SparseMatrix trilinos_matrix;
-    trilinos_matrix.reinit(system_matrix);
     TrilinosWrappers::PreconditionAMG precond;
     TrilinosWrappers::PreconditionAMG::AdditionalData amg_data;
     amg_data.elliptic = true;
-    precond.initialize(trilinos_matrix, amg_data);
+    precond.initialize(system_matrix, amg_data);
     SolverControl solver_control(50000, 1e-8 * system_rhs.l2_norm());
-    SolverCG<Vector<double>> cg(solver_control);
-    cg.solve(trilinos_matrix, solution, system_rhs, precond);
+    SolverCG<TrilinosWrappers::MPI::Vector> cg(solver_control);
+    cg.solve(system_matrix, solution, system_rhs, precond);
+    constraints.distribute(solution);
+
+    // Every process gets the whole solution.
+    const Vector<double> full_solution(solution);
 
     // ---- Compliance  C = ∮_Γ_N q_n · T dΓ ---------------------------------
     double compliance = 0.0;
     for (const auto& cell : dof_handler.active_cell_iterators()) {
+        if (!cell->is_locally_owned()) continue;
         for (unsigned int face_no = 0; face_no < cell->n_faces(); ++face_no) {
             if (!cell->at_boundary(face_no)) continue;
             int grp = face_neumann_group(cell, face_no, dx, dy, dz, nx, ny, n_mask);
@@ -344,11 +360,13 @@ static void run(const std::string& input_path) {
             for (unsigned int fq = 0; fq < nfq; ++fq) {
                 double T_q = 0.0;
                 for (unsigned int i = 0; i < dpc; ++i)
-                    T_q += solution(local_dof_idx[i]) * fefv.shape_value(i, fq);
+                    T_q += full_solution(local_dof_idx[i]) * fefv.shape_value(i, fq);
                 compliance += q_n * T_q * fefv.JxW(fq);
             }
         }
     }
+    compliance = Utilities::MPI::sum(compliance, comm);
+    if (Utilities::MPI::this_mpi_process(comm) != 0) return;
 
 
     // ---- Write temperature.npy (Python node order) -------------------------
@@ -356,7 +374,7 @@ static void run(const std::string& input_path) {
     for (unsigned int d = 0; d < n_dofs; ++d) {
         int py = dof_to_py[d];
         if (py >= 0 && py < static_cast<int>(n_dofs))
-            temp_py[py] = static_cast<float>(solution(d));
+            temp_py[py] = static_cast<float>(full_solution(d));
     }
     cnpy::npy_save((wd / "temperature.npy").string(), temp_py.data(),
                    {static_cast<size_t>(n_dofs)});
@@ -372,26 +390,54 @@ static void run(const std::string& input_path) {
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
-// With --serve, the binary reads one input.json path per line from stdin and
-// answers each with a line "ok" or "error: <message>" on stdout, so one process
-// serves every request of a tesseract.
+
+// Blocks until rank 0 enters the same call. Ranks that wait for the next
+// request poll and sleep, since blocking MPI calls busy-wait.
+static void wait_for_rank_0(MPI_Comm comm) {
+    MPI_Request request;
+    MPI_Ibarrier(comm, &request);
+    if (Utilities::MPI::this_mpi_process(comm) == 0) {
+        MPI_Wait(&request, MPI_STATUS_IGNORE);
+        return;
+    }
+    int done = 0;
+    while (!done) {
+        MPI_Test(&request, &done, MPI_STATUS_IGNORE);
+        if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+// With --serve, rank 0 reads one input.json path per line from stdin and
+// answers each with a line "ok" or "error: <message>" on stdout, so one set of
+// processes serves every request of a tesseract. With several processes, an
+// error ends them all, since the others may be waiting in a collective call.
 int main(int argc, char* argv[]) {
-    // Trilinos needs MPI; invalid_unsigned_int keeps deal.II's default threading.
+    // invalid_unsigned_int splits the cores among the processes on the machine.
     Utilities::MPI::MPI_InitFinalize mpi(argc, argv, numbers::invalid_unsigned_int);
+    const MPI_Comm comm = MPI_COMM_WORLD;
+    const bool root = Utilities::MPI::this_mpi_process(comm) == 0;
     if (argc < 2) {
         std::cerr << "Usage: heat_solver <input.json> | --serve\n";
         return 1;
     }
     if (std::string(argv[1]) == "--serve") {
-        std::string path;
-        while (std::getline(std::cin, path)) {
+        while (true) {
+            std::string path;
+            bool have_request = false;
+            if (root) have_request = static_cast<bool>(std::getline(std::cin, path));
+            wait_for_rank_0(comm);
+            have_request = Utilities::MPI::broadcast(comm, have_request, 0);
+            if (!have_request) break;
+            path = Utilities::MPI::broadcast(comm, path, 0);
             try {
                 run(path);
-                std::cout << "ok" << std::endl;
+                if (root) std::cout << "ok" << std::endl;
             } catch (const std::exception& e) {
                 std::string msg = e.what();
                 std::replace(msg.begin(), msg.end(), '\n', ' ');
-                std::cout << "error: " << msg << std::endl;
+                if (root) std::cout << "error: " << msg << std::endl;
+                else std::cerr << "error: " << msg << std::endl;
+                if (Utilities::MPI::n_mpi_processes(comm) > 1) MPI_Abort(comm, 1);
             }
         }
         return 0;

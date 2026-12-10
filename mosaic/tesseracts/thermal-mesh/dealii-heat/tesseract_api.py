@@ -22,6 +22,7 @@ import threading
 from pathlib import Path
 
 import numpy as np
+from mosaic_shared import mpi
 from mosaic_shared.problems.thermal_mesh import (
     InputSchema as _CanonicalInputSchema,
 )
@@ -55,6 +56,15 @@ class InputSchema(_CanonicalInputSchema):
     p_exp: float = Field(
         default=3.0,
         description="SIMP penalisation exponent p (k(ρ) = k_min + (k_max−k_min)·ρ^p).",
+    )
+    processes: int = Field(
+        default=1,
+        ge=1,
+        description=(
+            "MPI processes to solve on. The benchmark uses one: on its meshes "
+            "(up to about a million nodes) most of a call is spent writing and "
+            "reading files, and more processes did not make it faster."
+        ),
     )
 
 
@@ -146,26 +156,37 @@ def _write_inputs(inputs: InputSchema, wd: Path) -> None:
         json.dump(payload, f)
 
 
-# One solver process (``--serve``) answers every request, so a call does not
-# pay for starting the binary and loading deal.II. Each request still builds
+# One set of solver processes (``--serve``) answers every request, so a call
+# does not pay for starting the binary and loading deal.II. It is restarted
+# when a call needs a different number of processes. Each request still builds
 # its own mesh and linear system from the files in its directory. The lock
 # keeps concurrent requests from interleaving on the pipe.
 _WORKER: subprocess.Popen | None = None
+_WORKER_PROCESSES = 0
 _WORKER_LOCK = threading.Lock()
 
 
-def _run_solver(wd: Path) -> None:
+def _run_solver(wd: Path, processes: int) -> None:
     """Send ``wd/input.json`` to the deal.II heat_solver worker and wait for it."""
-    global _WORKER
+    global _WORKER, _WORKER_PROCESSES
     with _WORKER_LOCK:
+        if _WORKER is not None and _WORKER_PROCESSES != processes:
+            _WORKER.stdin.close()
+            _WORKER.wait()
+            _WORKER = None
         if _WORKER is None or _WORKER.poll() is not None:
+            command = [_DEALII_SOLVER, "--serve"]
+            if processes > 1:
+                command = [*mpi.mpiexec(processes), *command]
             _WORKER = subprocess.Popen(
-                [_DEALII_SOLVER, "--serve"],
+                command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 text=True,
                 bufsize=1,
+                env=mpi.rank_environment(processes) if processes > 1 else None,
             )
+            _WORKER_PROCESSES = processes
         _WORKER.stdin.write(f"{wd / 'input.json'}\n")
         _WORKER.stdin.flush()
         reply = _WORKER.stdout.readline().strip()
@@ -212,7 +233,7 @@ def apply(inputs: InputSchema) -> OutputSchema:
     with tempfile.TemporaryDirectory() as tmpdir:
         wd = Path(tmpdir)
         _write_inputs(inputs, wd)
-        _run_solver(wd)
+        _run_solver(wd, inputs.processes)
         return _parse_outputs(inputs, wd)
 
 
