@@ -80,7 +80,7 @@ def main() -> None:
         "--skip-images",
         default=None,
         help="Comma-separated image names (the tag's repository part, e.g. "
-        "'ins_navier_stokes_grid') to skip pulling. Used when those images are "
+        "'ins_jl_navier_stokes_grid') to skip pulling. Used when those images are "
         "already present locally — e.g. loaded from a build artifact on a PR — "
         "so the registry pull only covers the unchanged solvers.",
     )

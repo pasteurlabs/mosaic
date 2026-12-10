@@ -97,9 +97,11 @@ _SOLVERS["exponax"].input_overrides = {
 
 # ── Shared run-lists ─────────────────────────────────────────────────────────
 
-_COST_BASE_PHYS = {"nu": 0.01, "dt": 0.01, "lbm_N_base": 16}
-_COST_N_VALUES = [16, 32, 48, 64]
-_COST_STEPS_VALUES = [10, 50, 100]
+_COST_BASE_PHYS = {"nu": 0.01, "dt": 0.01}
+# The largest sizes go past where solvers ran out of memory on 16 GB GPUs, so
+# that the memory limit can also show on an 80 GB GPU.
+_COST_N_VALUES = [16, 32, 48, 64, 96, 128]
+_COST_STEPS_VALUES = [10, 50, 100, 500, 1000, 2000]
 _COST_REF_N = 48
 _COST_REF_STEPS = 50
 _COST_TRIALS = {"n_trials": 3}
@@ -109,7 +111,7 @@ _COST_TRIALS = {"n_trials": 3}
 
 problem = Problem(
     name="ns-3d-grid",
-    category_label="Navier–Stokes (Grid)",
+    category_label="Navier–Stokes (grid)",
     description=(
         "**Fluid flow in 3D.** The 3D counterpart of the 2D fluid problem, and the "
         "harder stress test for differentiable simulation: real turbulence lives in 3D, "
@@ -119,12 +121,12 @@ problem = Problem(
         "= -\\nabla p + \\nu\\,\\nabla^2\\mathbf{u}$, $\\nabla\\cdot\\mathbf{u}=0$, "
         "with viscosity $\\nu$ as the primary control parameter. Unlike 2D, the 3D "
         "equations admit *vortex stretching*, which amplifies vorticity and brings on "
-        "chaos far sooner: the chaos horizon is $T^\\ast \\approx 8\\text{–}16$ s versus "
-        "$T^\\ast > 64$ s in 2D (at $\\nu=10^{-3}$, $N=16$). As a result gradient norms "
+        "chaos far sooner. The chaos horizon is $T^\\ast \\approx 8\\text{–}16$ versus "
+        "$T^\\ast > 64$ in 2D (at $\\nu=10^{-3}$, $N=16$). As a result gradient norms "
         "*grow* along the rollout here rather than decaying as they do in 2D."
     ),
     bc_description=(
-        "Triply-periodic cubic domain $[0, 2\\pi]^3$ (the flow wraps around on all "
+        "Triply periodic cubic domain $[0, 2\\pi]^3$ (the flow wraps around on all "
         "three axes). Incompressibility $\\nabla\\cdot\\mathbf{u}=0$ is enforced by a "
         "pressure projection at each time step. No walls or inflow/outflow boundaries."
     ),
@@ -231,7 +233,6 @@ problem.add_experiment(
         "nu": [0.001, 0.01, 0.05],
         "dt": 0.01,
         "steps": 50,
-        "lbm_N_base": 16,
     },
     plot=plot_agreement,
 )
@@ -252,7 +253,6 @@ problem.add_experiment(
                 "nu": 0.05,
                 "dt": 0.01,
                 "steps": 20,
-                "lbm_N_base": 16,
             },
         },
         {
@@ -263,7 +263,6 @@ problem.add_experiment(
                 "dt": 0.01,
                 "steps": [5, 10, 20, 50],
                 "N": 16,
-                "lbm_N_base": 16,
             },
         },
         {
@@ -274,7 +273,6 @@ problem.add_experiment(
                 "dt": 0.01,
                 "steps": 20,
                 "N": 16,
-                "lbm_N_base": 16,
             },
         },
     ],
@@ -361,7 +359,7 @@ problem.add_experiment(
         "N": 20,
         "nu": 0.001,
         "dt": 0.05,
-        "steps": [40, 80, 160, 320, 640, 1280, 2560, 5120, 10240],
+        "steps": [40, 80, 160, 320, 640, 1280, 2560, 5120, 10240, 20480, 40960, 81920],
     },
     plot=plot_horizon_sweep_limits,
 )

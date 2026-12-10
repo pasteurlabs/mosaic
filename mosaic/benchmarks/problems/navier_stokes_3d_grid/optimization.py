@@ -43,8 +43,6 @@ from tesseract_jax import apply_tesseract
 from mosaic.benchmarks.core.experiment import KernelContext, kernel
 from mosaic.benchmarks.core.io import (
     PartialResultWriter,
-    experiment_dir,
-    results_dir,
     save_field_snapshots_npz,
     try_load_json,
 )
@@ -276,8 +274,17 @@ def _aggregate_trial_results(
     max_div: Any,
     ic_true: Any,
 ) -> dict:
-    """Aggregate per-seed trial results into a single by_sweep entry."""
+    """Aggregate per-seed trial results into a single by_sweep entry.
+
+    ``final_ic_error``, ``iters_to_plateau``, ``seconds_to_plateau`` and
+    ``n_iters`` are means over the trials, with the per-trial values alongside
+    when there are several ``ic_seeds``. The traces (``errors``, ``elapsed_s``
+    and the diagnostics) are the first trial's.
+    """
     all_fice = [r["final_ic_error"] for r in trial_results]
+    all_itp = [r["diag"]["iters_to_plateau"] for r in trial_results]
+    all_stp = [r["diag"]["seconds_to_plateau"] for r in trial_results]
+    all_iters = [r["diag"]["n_iters"] for r in trial_results]
     first = trial_results[0]
     first_diag = first.get("diag") or {}
     return {
@@ -290,6 +297,13 @@ def _aggregate_trial_results(
         "final_ic_error": float(np.mean(all_fice)),
         "final_ic_error_std": float(np.std(all_fice)) if is_multi_seed else None,
         "final_ic_error_trials": all_fice if is_multi_seed else None,
+        "iters_to_plateau": float(np.mean(all_itp)),
+        "iters_to_plateau_trials": all_itp if is_multi_seed else None,
+        "seconds_to_plateau": float(np.mean(all_stp)),
+        "seconds_to_plateau_trials": all_stp if is_multi_seed else None,
+        "n_iters": float(np.mean(all_iters)),
+        "n_iters_trials": all_iters if is_multi_seed else None,
+        "elapsed_s": first_diag.get("elapsed_s"),
         "final_ic_div": float(
             np.nanmean(
                 [
@@ -837,18 +851,8 @@ def recovery(t: Any, ctx: KernelContext) -> dict:
         else None
     )
 
-    # Resolve out_dir from the framework's standard layout so partial-result
-    # writes land alongside the final ``result.json``. We re-derive rather
-    # than reading off ``ctx`` because :class:`KernelContext` doesn't (yet)
-    # surface the experiment key; the run dict carries ``_exp_key`` from the
-    # add_experiment registration.
-    suite = "optimization"
-    out_dir = experiment_dir(
-        results_dir(),
-        cfg.name,
-        suite,
-        exp_key,
-    )
+    # Partial-result writes land alongside the final ``result.json``.
+    out_dir = ctx.out_dir
     partial_writer = PartialResultWriter(
         out_dir, base_payload={"sweep_key": sweep_key, "params": run}
     )

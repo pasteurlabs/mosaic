@@ -5,9 +5,13 @@ description: >
   (PISOtorch). VJP w.r.t. v0, inflow_profile, and viscosity flows through the PISO
   time loop via PISOtorch_diff (tracks VELOCITY, BOUNDARY_VELOCITY, and VISCOSITY
   gradients). dt is a Python scalar consumed at construction time; zero gradients
-  are returned for it.
+  are returned for it. The VJP scales the cotangents to a largest entry of 1
+  before PICT's backward pass and scales the gradients back, because PICT's
+  linear solves stop at an absolute residual and would cut the adjoint solves
+  short for small cotangents. PICT has no releases; this runs commit 72a6e86.
 build_config:
-  package_data: []
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
   target_platform: "linux/amd64"
   # skip_checks: PISOtorch_simulation asserts torch.cuda.is_available() at
   # import time, which fails in the GPU-less Docker build environment.
@@ -63,17 +67,3 @@ env:
   # are not supported. Each listed arch compiles every kernel of PISOtorch
   # once more.
   TORCH_CUDA_ARCH_LIST: "7.5;8.0;9.0+PTX"
-
-metadata:
-  mosaic:
-    name: "PICT"
-    backend: pytorch
-    family: projection
-    scheme: "PISO (2nd-order)"
-    discretization: FV
-    numerics: "PISO, BDF1"
-    ad_strategy: autodiff
-    differentiable: true
-    uses_gpu: true
-    internal_dtype: float32
-    doc_url: "https://github.com/tum-pbs/PICT"

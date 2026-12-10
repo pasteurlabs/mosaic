@@ -1,0 +1,101 @@
+name: "FEniCSx"
+backend: fenics
+family: fem
+scheme: "FEM Q1 linear elasticity (SIMP, dolfinx-adjoint)"
+discretization: FE
+numerics: "CG+AMG (GAMG)"
+ad_strategy: adjoint
+differentiable: true
+uses_gpu: false
+internal_dtype: float64
+doc_url: "https://fenicsproject.org/"
+# What it took to run DOLFINx here, beyond expressing the setup in UFL.
+# Format: mosaic/benchmarks/core/interventions.py.
+abstraction: framework
+interventions:
+  - id: cg-gamg-solver
+    title: Solves with CG and algebraic multigrid
+    level: L0
+    necessity: choice
+    tuned: true
+    what: >
+      Solves the forward and the adjoint system with conjugate gradients
+      preconditioned by PETSc's GAMG, with the six rigid-body modes as
+      near-nullspace and SOR smoothing on the multigrid levels, to a
+      relative residual of 1e-6 (torch-fem's tolerance), instead of a
+      direct LU factorisation. SOR replaces GAMG's default Chebyshev
+      smoother, whose eigenvalue estimate is too low on near-0/1 designs
+      (CG then stops with an indefinite preconditioner, seen with MMA on
+      the 48x24x24 cantilever).
+    why:
+      structural:
+        consequences: [too-slow]
+        symptom: >
+          With MUMPS LU, one optimisation iteration (apply and VJP) on the
+          48x24x24 cantilever takes 33.5 s against 7.7 s with CG + GAMG
+          on one process, and 34.3 s against 2.8 s on four.
+        notes: >
+          Each MUMPS factorisation of that matrix (91,875 DOFs) takes
+          2.8e11 flops and about 10 s, and does not speed up with 2 or 4
+          processes, whatever the fill-reducing ordering or BLAS
+          threading. GAMG converges in 14 to 16 iterations and scales.
+          PETSc's own LU took 137 s per factorisation, SuperLU_dist 40 s.
+        evidence: >
+          Solver comparison and end-to-end runs with this tesseract's
+          forms on an i7-7700HQ (4 cores), one BLAS thread, 2026-11-28;
+          not yet published.
+    provenance: maintainer-authored
+  - id: adjoint-near-nullspace
+    title: Gives the adjoint operator the rigid-body near-nullspace
+    level: L1
+    necessity: required
+    what: >
+      Attaches the rigid-body modes to the adjoint operator through
+      dolfinx-adjoint's shared adjoint solver
+      (LinearProblem._get_or_build_adjoint_solver), which is not public
+      API. The forward operator gets them through the public
+      LinearProblem.A.
+    why:
+      structural:
+        consequences: [too-slow]
+        symptom: >
+          Without the rigid-body modes on the adjoint operator, GAMG
+          needs 27 adjoint iterations instead of 9 at uniform density and
+          41 instead of 15 on a near-0/1 design (48x24x24, 4 processes),
+          and one apply plus VJP takes about 1.4 times as long.
+        evidence: >
+          Adjoint iteration counts with and without the modes, on this
+          tesseract's forms on an i7-7700HQ (4 cores), 2026-11-29; not
+          yet published.
+        notes: >
+          Needed only because cg-gamg-solver is chosen.
+    upstream: >
+      A near_nullspace argument for dolfinx_adjoint.LinearProblem that
+      also reaches the adjoint and tangent-linear operators would remove
+      it; not filed yet.
+    provenance: maintainer-authored
+  - id: affine-hex-quadrature
+    title: Integrates exactly on parallelepiped hexahedra
+    level: L0
+    necessity: choice
+    what: >
+      When every input hexahedron is a parallelepiped, sets
+      quadrature_degree 2 (2x2x2 Gauss points) on the volume measure.
+      That rule is exact there, since the reference map is affine and the
+      Q1 stiffness integrand with a cellwise-constant E has degree at most
+      2 per direction. Other meshes keep UFL's estimate.
+    why:
+      structural:
+        consequences: [too-slow]
+        symptom: >
+          UFL treats every hexahedron as a trilinear map and integrates
+          the stiffness form at degree 5 (3x3x3 Gauss points) instead of
+          2.
+        notes: >
+          The same UFL estimate as in legacy FEniCS, where the same
+          change made apply plus VJP 2.25 times faster at nx = 128 (see
+          the FEniCS record). The adjoint and derivative forms
+          dolfinx-adjoint derives from the bilinear form inherit the
+          measure's metadata.
+    provenance: maintainer-authored
+deviations: []

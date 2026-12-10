@@ -493,6 +493,41 @@ def test_analytic_check_scores_every_sweep_point(ns_grid_tags, tmp_path, monkeyp
     assert (out_dir / "analytic_check.vl.json").exists()
 
 
+def test_analytic_check_nu_scores_every_sweep_point(
+    ns_grid_tags, tmp_path, monkeypatch
+):
+    """The registered dJ/dν check records one scored point per viscosity.
+
+    The dummies' viscosity VJP is zero, which gives a signed relative error
+    of -1 against the negative exact derivative.
+    """
+    from mosaic.benchmarks.core.status import OK, _classify_result
+    from mosaic.benchmarks.core.utils import active_solvers
+
+    monkeypatch.setenv("MOSAIC_RESULTS_DIR", str(tmp_path))
+    cfg, tags = ns_grid_tags
+    exp = cfg.experiments["gradient/analytic_check_nu"]
+    exp.fn(cfg, tags)
+
+    out_dir = tmp_path / "ns-grid" / "gradient" / "analytic_check_nu"
+    data = json.loads((out_dir / "result.json").read_text())
+    nus = data["sweep"]["values"]
+    solver = active_solvers(cfg, "gradient")[0]
+    entries = [e for e in data["results"] if e["solver"] == solver]
+    assert sorted(float(e["sweep_value"]) for e in entries) == sorted(map(float, nus))
+    for e in entries:
+        m = e["metrics"]
+        assert m["valid"] is True
+        assert m["grad"] == 0.0
+        assert m["reference"] < 0
+        assert m["signed_error"] == pytest.approx(-1.0)
+        assert m["error"] == pytest.approx(1.0)
+    assert _classify_result(data, [solver], [])[solver].status == OK
+
+    cfg.plot_fns["gradient/analytic_check_nu"](cfg)
+    assert (out_dir / "analytic_check.vl.json").exists()
+
+
 @pytest.mark.parametrize(
     ("failure", "only_seed_1"),
     [("target", False), ("optim", False), ("target", True), ("optim", True)],
@@ -912,3 +947,645 @@ def test_continue_keeps_solvers_finished_before_a_crash(
         first: True,
         victim: True,
     }
+
+
+def test_narrowed_continue_keeps_the_other_solvers_checkpoints(
+    ns_grid_tags, tmp_path, monkeypatch
+):
+    """A --continue run narrowed to the crashed solver with ``-s`` keeps the
+    checkpoints of the solvers that finished before the crash. A later run
+    narrowed to those solvers saves them without rerunning them, and drops the
+    checkpoint once result.json holds every solver.
+    """
+    import dataclasses
+    import json
+
+    from mosaic.benchmarks.core import runner
+    from mosaic.benchmarks.problems.shared import forward
+
+    monkeypatch.setenv("MOSAIC_RESULTS_DIR", str(tmp_path))
+    cfg, tags = ns_grid_tags
+    first, victim = cfg.solver_names[:2]
+    tags = {
+        first: tags[first],
+        victim: f"inprocess:{DUMMY_NS_GRID.parent}/./{DUMMY_NS_GRID.name}",
+    }
+    monkeypatch.setattr(cfg, "experiments", dict(cfg.experiments))
+    monkeypatch.setattr(cfg, "plot_fns", dict(cfg.plot_fns))
+    cfg.add_experiment(
+        "forward/dummy_narrowed_resume",
+        forward.agreement,
+        ic={"name": "multimode", "seed": 0},
+        physics={"N": 4, "nu": [0.01, 0.05], "dt": 0.01, "steps": 1},
+    )
+    cfg = dataclasses.replace(
+        cfg, solvers=[s for s in cfg.solvers if s.name in (first, victim)]
+    )
+    run = cfg.experiments["forward/dummy_narrowed_resume"].fn
+    real_apply = forward.safe_apply
+    ran = []
+
+    def crash_on_victim(*args, **kwargs):
+        tag = runner.current_worker_context().image_tag
+        ran.append(tag)
+        if tag == tags[victim] and kill:
+            raise KeyboardInterrupt
+        return real_apply(*args, **kwargs)
+
+    monkeypatch.setattr(forward, "safe_apply", crash_on_victim)
+    kill = True
+    with pytest.raises(KeyboardInterrupt):
+        run(cfg, tags)
+
+    kill = False
+    only_victim = dataclasses.replace(
+        cfg, solvers=[s for s in cfg.solvers if s.name == victim]
+    )
+    run(only_victim, tags, resume=True)
+
+    ran.clear()
+    only_first = dataclasses.replace(
+        cfg, solvers=[s for s in cfg.solvers if s.name == first]
+    )
+    run(only_first, tags, resume=True)
+    assert ran == []
+    out_dir = tmp_path / "ns-grid" / "forward" / "dummy_narrowed_resume"
+    saved = json.loads((out_dir / "result.json").read_text())
+    assert {e["solver"] for e in saved["results"]} == {first, victim}
+    assert not (out_dir / "result_partial.json").exists()
+
+
+@pytest.mark.parametrize(
+    "problem, exp_key",
+    [
+        ("ns-grid", "optimization/drag_opt"),
+        ("ns-3d-grid", "optimization/recovery_constant_ic_bfgs_proj"),
+    ],
+)
+def test_debug_checkpoints_stay_out_of_the_full_size_continue(
+    problem, exp_key, tmp_path, monkeypatch
+):
+    """A --debug run checkpoints into its ``_debug`` directory, so a full-size
+    --continue afterwards runs every solver instead of reusing the debug results.
+    """
+    from mosaic.benchmarks.core import experiment
+    from mosaic.benchmarks.problems import get_config
+
+    monkeypatch.setenv("MOSAIC_RESULTS_DIR", str(tmp_path))
+    cfg = get_config(problem)
+    tags = dict.fromkeys(cfg.solver_names, f"inprocess:{_DUMMY_FOR[problem]}")
+    run = cfg.experiments[exp_key].fn
+    real_loop = experiment.per_solver_loop
+    ran: dict[str, list[str]] = {"debug": [], "full": []}
+
+    for how, kwargs in (("debug", {"debug": True}), ("full", {"resume": True})):
+
+        def record_solvers(cfg, tags, names, *args, _ran=ran[how], **kw):
+            _ran.extend(names)
+            return real_loop(cfg, tags, names, *args, **kw)
+
+        with monkeypatch.context() as m:
+            m.setattr(experiment, "per_solver_loop", record_solvers)
+            run(cfg, tags, **kwargs)
+
+    assert ran["debug"]
+    assert ran["full"] == ran["debug"]
+
+
+def test_only_continue_reruns_a_failed_cell_of_a_finished_experiment(
+    ns_grid_tags, tmp_path, monkeypatch
+):
+    """``--only failed --continue`` reruns the failed cell of an experiment
+    whose earlier run finished, and so checkpointed that cell as done.
+    """
+    import jax.numpy as jnp
+
+    from mosaic.benchmarks.core import cell_filter, runner
+    from mosaic.benchmarks.core.status import FAILED, OK, _classify_result
+    from mosaic.benchmarks.problems.shared import forward
+
+    monkeypatch.setenv("MOSAIC_RESULTS_DIR", str(tmp_path))
+    cfg, tags = ns_grid_tags
+    bad = cfg.solver_names[0]
+    tags[bad] = f"inprocess:{DUMMY_NS_GRID.parent}/./{DUMMY_NS_GRID.name}"
+    real_apply = runner._apply_tesseract_with_deadline
+    broken = True
+
+    def apply_nan_while_broken(t, inputs):
+        out = real_apply(t, inputs)
+        if broken and runner.current_worker_context().image_tag == tags[bad]:
+            out = {**out, "result": jnp.full_like(out["result"], jnp.nan)}
+        return out
+
+    monkeypatch.setattr(
+        runner, "_apply_tesseract_with_deadline", apply_nan_while_broken
+    )
+    monkeypatch.setattr(cfg, "experiments", dict(cfg.experiments))
+    monkeypatch.setattr(cfg, "plot_fns", dict(cfg.plot_fns))
+    cfg.add_experiment(
+        "forward/dummy_retry",
+        forward.physical_laws,
+        ic={"name": "multimode", "seed": 0},
+        physics={"N": 4, "nu": [0.01, 0.05], "dt": 0.01, "steps": 1},
+        diagnostics={"mean": lambda out, **_: float(jnp.mean(out))},
+    )
+    run = cfg.experiments["forward/dummy_retry"].fn
+    json_path = tmp_path / "ns-grid" / "forward" / "dummy_retry" / "result.json"
+
+    run(cfg, tags)
+    cells = _classify_result(json.loads(json_path.read_text()), cfg.solver_names, [])
+    assert cells[bad].status == FAILED
+
+    broken = False
+    cell_filter.set_active({("forward/dummy_retry", bad): True})
+    try:
+        run(cfg, tags, resume=True)
+    finally:
+        cell_filter.set_active(None)
+    cells = _classify_result(json.loads(json_path.read_text()), cfg.solver_names, [])
+    assert cells[bad].status == OK
+
+
+def test_a_run_without_its_solvers_keeps_an_interrupted_checkpoint(
+    ns_grid_tags, tmp_path, monkeypatch
+):
+    """A run that selects none of an interrupted experiment's solvers (an
+    ``--only`` whose cells are elsewhere) keeps its checkpoint, so the next
+    --continue reruns only the solver that never finished.
+    """
+    from mosaic.benchmarks.core import cell_filter, experiment
+    from mosaic.benchmarks.problems.shared import forward
+
+    monkeypatch.setenv("MOSAIC_RESULTS_DIR", str(tmp_path))
+    cfg, tags = ns_grid_tags
+    monkeypatch.setattr(cfg, "experiments", dict(cfg.experiments))
+    monkeypatch.setattr(cfg, "plot_fns", dict(cfg.plot_fns))
+    cfg.add_experiment(
+        "forward/dummy_interrupted",
+        forward.agreement,
+        ic={"name": "multimode", "seed": 0},
+        physics={"N": 4, "nu": [0.01, 0.05], "dt": 0.01, "steps": 1},
+    )
+    run = cfg.experiments["forward/dummy_interrupted"].fn
+    real_loop = experiment.per_solver_loop
+    victim: list[str] = []
+    ran: list[str] = []
+
+    def crash_on_last(cfg, tags, names, work, **kwargs):
+        victim.append(names[-1])
+
+        def work_or_crash(name, t):
+            if name == victim[0]:
+                raise KeyboardInterrupt
+            work(name, t)
+
+        return real_loop(cfg, tags, names, work_or_crash, **kwargs)
+
+    def record_solvers(cfg, tags, names, *args, **kwargs):
+        ran.extend(names)
+        return real_loop(cfg, tags, names, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(experiment, "per_solver_loop", crash_on_last)
+        with pytest.raises(KeyboardInterrupt):
+            run(cfg, tags)
+    cell_filter.set_active({("forward/elsewhere", cfg.solver_names[0]): True})
+    try:
+        run(cfg, tags, resume=True)
+    finally:
+        cell_filter.set_active(None)
+    monkeypatch.setattr(experiment, "per_solver_loop", record_solvers)
+    run(cfg, tags, resume=True)
+    assert ran == victim
+
+
+def test_a_solver_that_checkpoints_then_fails_leaves_no_checkpoint(
+    ns_grid_tags, tmp_path, monkeypatch
+):
+    """A kernel that checkpoints part of its work and then fails has its
+    failure saved in result.json, so the finished experiment keeps no
+    checkpoint that would make --continue skip the failed solver.
+    """
+    from mosaic.benchmarks.core import experiment
+    from mosaic.benchmarks.core.io import PartialResultWriter
+    from mosaic.benchmarks.core.partial import done_solvers_in_partial
+    from mosaic.benchmarks.problems.shared import forward
+
+    monkeypatch.setenv("MOSAIC_RESULTS_DIR", str(tmp_path))
+    cfg, tags = ns_grid_tags
+    monkeypatch.setattr(cfg, "experiments", dict(cfg.experiments))
+    monkeypatch.setattr(cfg, "plot_fns", dict(cfg.plot_fns))
+    cfg.add_experiment(
+        "forward/dummy_half_done",
+        forward.agreement,
+        ic={"name": "multimode", "seed": 0},
+        physics={"N": 4, "nu": [0.01, 0.05], "dt": 0.01, "steps": 1},
+    )
+    out_dir = tmp_path / "ns-grid" / "forward" / "dummy_half_done"
+    real_loop = experiment.per_solver_loop
+
+    def checkpoint_then_fail_last(cfg, tags, names, work, **kwargs):
+        def work_or_fail(name, t):
+            if name == names[-1]:
+                PartialResultWriter(out_dir).write(name, {"0.01": {"valid": True}})
+                raise RuntimeError("failed at nu=0.05")
+            work(name, t)
+
+        return real_loop(cfg, tags, names, work_or_fail, **kwargs)
+
+    monkeypatch.setattr(experiment, "per_solver_loop", checkpoint_then_fail_last)
+    cfg.experiments["forward/dummy_half_done"].fn(cfg, tags)
+    assert done_solvers_in_partial(out_dir / "result_partial.json") == set()
+
+
+def test_a_failed_rerun_of_one_solver_keeps_the_others_checkpoint(
+    ns_grid_tags, tmp_path, monkeypatch
+):
+    """``-s <solver> --continue`` for the solver an interrupted run never
+    finished, failing again, saves a result.json without the solvers that
+    run checkpointed, so their checkpoint is kept.
+    """
+    import dataclasses
+
+    from mosaic.benchmarks.core import experiment
+    from mosaic.benchmarks.core.partial import done_solvers_in_partial
+    from mosaic.benchmarks.problems.shared import forward
+
+    monkeypatch.setenv("MOSAIC_RESULTS_DIR", str(tmp_path))
+    cfg, tags = ns_grid_tags
+    monkeypatch.setattr(cfg, "experiments", dict(cfg.experiments))
+    monkeypatch.setattr(cfg, "plot_fns", dict(cfg.plot_fns))
+    cfg.add_experiment(
+        "forward/dummy_rerun_one",
+        forward.agreement,
+        ic={"name": "multimode", "seed": 0},
+        physics={"N": 4, "nu": [0.01, 0.05], "dt": 0.01, "steps": 1},
+    )
+    run = cfg.experiments["forward/dummy_rerun_one"].fn
+    out_dir = tmp_path / "ns-grid" / "forward" / "dummy_rerun_one"
+    *done, last = cfg.solver_names
+    real_loop = experiment.per_solver_loop
+
+    def last_raises(exc):
+        def loop(cfg, tags, names, work, **kwargs):
+            def work_or_raise(name, t):
+                if name == last:
+                    raise exc
+                work(name, t)
+
+            return real_loop(cfg, tags, names, work_or_raise, **kwargs)
+
+        return loop
+
+    monkeypatch.setattr(experiment, "per_solver_loop", last_raises(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        run(cfg, tags)
+    monkeypatch.setattr(experiment, "per_solver_loop", last_raises(RuntimeError()))
+    run(dataclasses.replace(cfg, solvers=[cfg.solver(last)]), tags, resume=True)
+    assert (out_dir / "result.json").exists()
+    assert done_solvers_in_partial(out_dir / "result_partial.json") == set(done)
+
+
+def test_only_leaves_the_experiments_it_does_not_rerun_stale(
+    ns_grid_tags, tmp_path, monkeypatch
+):
+    """An ``--only`` run that selects no cell of an experiment leaves its
+    result alone, so cells that went stale stay marked as stale.
+    """
+    import jax.numpy as jnp
+
+    from mosaic.benchmarks.core import cell_filter
+    from mosaic.benchmarks.core.status import collect_status
+    from mosaic.benchmarks.problems.shared import forward
+
+    monkeypatch.setenv("MOSAIC_RESULTS_DIR", str(tmp_path))
+    cfg, tags = ns_grid_tags
+    monkeypatch.setattr(cfg, "experiments", {})
+    monkeypatch.setattr(cfg, "plot_fns", {})
+    for key in ("forward/dummy_kept", "forward/dummy_rerun"):
+        cfg.add_experiment(
+            key,
+            forward.physical_laws,
+            ic={"name": "multimode", "seed": 0},
+            physics={"N": 4, "nu": [0.01, 0.05], "dt": 0.01, "steps": 1},
+            diagnostics={"mean": lambda out, **_: float(jnp.mean(out))},
+        )
+    run = cfg.experiments["forward/dummy_kept"].fn
+    run(cfg, tags)
+    # The harness changed since the run: the stored hash no longer matches.
+    json_path = tmp_path / "ns-grid" / "forward" / "dummy_kept" / "result.json"
+    data = json.loads(json_path.read_text())
+    data["provenance"]["harness_hash"] = "0" * 16
+    json_path.write_text(json.dumps(data))
+
+    def stale() -> set[bool]:
+        rows = collect_status(cfg, ["forward"]).rows
+        row = next(r for r in rows if r.experiment == "dummy_kept")
+        return {c.stale for c in row.cells.values() if c.status != "not_run"}
+
+    assert stale() == {True}
+    cell_filter.set_active({("forward/dummy_rerun", cfg.solver_names[0]): True})
+    try:
+        run(cfg, tags)
+    finally:
+        cell_filter.set_active(None)
+    assert stale() == {True}
+
+
+def test_continue_saves_an_experiment_whose_solvers_all_finished(
+    ns_grid_tags, tmp_path, monkeypatch
+):
+    """A crash after every solver's checkpoint but before the save leaves no
+    solver to run; --continue still saves the checkpointed results.
+    """
+    from mosaic.benchmarks.core import experiment
+    from mosaic.benchmarks.problems.shared import forward
+
+    monkeypatch.setenv("MOSAIC_RESULTS_DIR", str(tmp_path))
+    cfg, tags = ns_grid_tags
+    monkeypatch.setattr(cfg, "experiments", dict(cfg.experiments))
+    monkeypatch.setattr(cfg, "plot_fns", dict(cfg.plot_fns))
+    cfg.add_experiment(
+        "forward/dummy_unsaved",
+        forward.agreement,
+        ic={"name": "multimode", "seed": 0},
+        physics={"N": 4, "nu": [0.01, 0.05], "dt": 0.01, "steps": 1},
+    )
+    run = cfg.experiments["forward/dummy_unsaved"].fn
+    real_loop = experiment.per_solver_loop
+    ran: list[str] = []
+
+    def crash(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    def record_solvers(cfg, tags, names, *args, **kwargs):
+        ran.extend(names)
+        return real_loop(cfg, tags, names, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(experiment, "save_harness_result", crash)
+        with pytest.raises(KeyboardInterrupt):
+            run(cfg, tags)
+    monkeypatch.setattr(experiment, "per_solver_loop", record_solvers)
+    run(cfg, tags, resume=True)
+    assert ran == []
+    json_path = tmp_path / "ns-grid" / "forward" / "dummy_unsaved" / "result.json"
+    saved = {e["solver"] for e in json.loads(json_path.read_text())["results"]}
+    assert saved == set(cfg.solver_names)
+
+
+# ── Partial reruns against a full run ────────────────────────────────────────
+#
+# A partial run (``--only`` on one solver's cells, ``-s`` one solver, or
+# ``--continue`` after a crash) merges what it reruns with what is already on
+# disk. What it leaves there must be what a full run leaves: the same
+# result.json, the same field snapshots and the same ``mosaic status``.
+# Timings and memory peaks differ from run to run, so only their presence is
+# compared.
+
+_PARTIAL_KERNELS = (
+    "agreement",
+    "physical_laws",
+    "fd_check",
+    "param_sweep",
+    "analytic_check",
+    "analytic_param_check",
+    "spatial_cost",
+    "temporal_cost",
+    "vjp_cost",
+)
+
+# Metrics measured afresh on every run: timings (``cost_time_s`` is the status
+# cell's) and memory peaks.
+_MEASURED = {
+    "mean",
+    "std",
+    "trials_s",
+    "first_call_s",
+    "wall_time_s",
+    "cost_time_s",
+    "ram_peak_mib",
+    "vram_peak_mib",
+}
+
+
+def _register_partial_kernel(cfg, kernel_name: str) -> str:
+    """Register a small *kernel_name* experiment on *cfg* and return its key."""
+    from mosaic.benchmarks.problems.navier_stokes_grid.ics import (
+        _tgv_analytic_dJ_dnu,
+        _tgv_analytic_grad,
+    )
+    from mosaic.benchmarks.problems.shared import cost, forward, gradient
+
+    multimode = {"name": "multimode", "seed": 0}
+    physics = {"N": 4, "nu": [0.01, 0.05], "dt": 0.01, "steps": 1}
+    fd = {"eps_values": [1e-1], "n_dirs": 2}
+    trials = {"n_trials": 1}
+    suite, kernel_fn, spec = {
+        "agreement": ("forward", forward.agreement, {"ic": multimode}),
+        "physical_laws": (
+            "forward",
+            forward.physical_laws,
+            {
+                "ic": multimode,
+                "diagnostics": {"mean": lambda out, **_: float(out.mean())},
+            },
+        ),
+        "fd_check": (
+            "gradient",
+            gradient.fd_check,
+            {"ic": multimode, "physics": {**physics, "nu": 0.01}, "fd": fd},
+        ),
+        "param_sweep": ("gradient", gradient.param_sweep, {"ic": multimode, "fd": fd}),
+        "analytic_check": (
+            "gradient",
+            gradient.analytic_check,
+            {"ic": {"name": "tgv", "seed": 0}, "reference": _tgv_analytic_grad},
+        ),
+        "analytic_param_check": (
+            "gradient",
+            gradient.analytic_param_check,
+            {
+                "ic": {"name": "tgv", "seed": 0},
+                "wrt": "viscosity",
+                "reference": _tgv_analytic_dJ_dnu,
+            },
+        ),
+        "spatial_cost": (
+            "cost",
+            cost.spatial_cost,
+            {"physics": {**physics, "N": [4, 8], "nu": 0.01}, "cost": trials},
+        ),
+        "temporal_cost": (
+            "cost",
+            cost.temporal_cost,
+            {"physics": {**physics, "nu": 0.01, "steps": [1, 2]}, "cost": trials},
+        ),
+        "vjp_cost": (
+            "cost",
+            cost.vjp_cost,
+            {"physics": {**physics, "N": [4, 8], "nu": 0.01}, "cost": trials},
+        ),
+    }[kernel_name]
+    exp_key = f"{suite}/dummy_partial_{kernel_name}"
+    cfg.add_experiment(exp_key, kernel_fn, **{"physics": physics, **spec})
+    return exp_key
+
+
+def _unmeasured(metrics):
+    """*metrics* with each measured value replaced by a marker."""
+    if not isinstance(metrics, dict):
+        return metrics
+    return {k: "measured" if k in _MEASURED else v for k, v in metrics.items()}
+
+
+def _fields_by_solver(path: Path) -> dict:
+    """The arrays in *path*, keyed by solver name rather than by slot.
+
+    A rerun writes its own solvers first in ``solver_names``, so a positional
+    key such as ``grad_0`` can name another solver than after a full run.
+    """
+    import re
+
+    from mosaic.benchmarks.core.io import try_load_npz
+
+    arrays = try_load_npz(path)
+    names = [str(n) for n in arrays.pop("solver_names", [])]
+    flat = any(key.startswith(f"{n}_") for key in arrays for n in names)
+    fields = {"solver_names": sorted(names)}
+    for key, arr in arrays.items():
+        m = None if flat else re.fullmatch(r"(.+?)_(\d+)(_.*)?", key)
+        if m and int(m[2]) < len(names):
+            key = f"{m[1]}[{names[int(m[2])]}]{m[3] or ''}"
+        fields[key] = arr
+    return fields
+
+
+def _saved_run(cfg, exp_key: str) -> tuple[dict, dict, dict]:
+    """What runs of *exp_key* left on disk: result.json, fields and status."""
+    import dataclasses
+
+    from mosaic.benchmarks.core.hardware import hardware_by_solver
+    from mosaic.benchmarks.core.io import results_dir
+    from mosaic.benchmarks.core.status import collect_status
+
+    exp_dir = results_dir() / cfg.name / exp_key
+    data = json.loads((exp_dir / "result.json").read_text())
+    # The rest of the provenance is when and how long, not what.
+    prov = data.pop("provenance")
+    data["tesseract_hashes"] = prov["tesseract_hashes"]
+    data["harness_hash"] = prov["harness_hash"]
+    # A merge records the machine per solver instead of once for the run.
+    hardware = hardware_by_solver(data)
+    if hardware:
+        data["extras"].pop("hardware", None)
+        data["extras"]["hardware_by_solver"] = hardware
+    data["results"] = sorted(
+        ({**e, "metrics": _unmeasured(e["metrics"])} for e in data["results"]),
+        key=lambda e: (e["solver"], str(e["sweep_value"])),
+    )
+    fields = {
+        p.name: _fields_by_solver(p)
+        for p in sorted(exp_dir.glob("*.npz"))
+        if p.name != "result_partial.npz"
+    }
+    suite, _, name = exp_key.partition("/")
+    row = next(r for r in collect_status(cfg, [suite]).rows if r.experiment == name)
+    cells = {
+        s: dataclasses.replace(c, metrics=_unmeasured(c.metrics))
+        for s, c in row.cells.items()
+    }
+    return data, fields, cells
+
+
+def _assert_same_run(partial: tuple, full: tuple) -> None:
+    """Assert that *partial* and *full*, from :func:`_saved_run`, are the same."""
+    import numpy as np
+
+    data, fields, cells = partial
+    full_data, full_fields, full_cells = full
+    assert data == full_data
+    assert cells == full_cells
+    assert fields.keys() == full_fields.keys()
+    for name, arrays in fields.items():
+        assert arrays.keys() == full_fields[name].keys(), name
+        for key, arr in arrays.items():
+            np.testing.assert_array_equal(arr, full_fields[name][key], err_msg=key)
+
+
+def _run_partially(how: str, cfg, tags, exp_key, solver: str, monkeypatch) -> None:
+    """Rerun *exp_key* the way ``mosaic run`` does for *how*.
+
+    ``only`` reruns *solver*'s cells (``--only``), ``solvers`` runs *solver*
+    alone (``-s``), and ``continue`` crashes when *solver* starts and then
+    resumes (``--continue``).
+    """
+    import dataclasses
+
+    from mosaic.benchmarks.core import cell_filter, experiment
+
+    run = cfg.experiments[exp_key].fn
+    if how == "only":
+        cell_filter.set_active({(exp_key, solver): True})
+        try:
+            run(cfg, tags)
+        finally:
+            cell_filter.set_active(None)
+        return
+    if how == "solvers":
+        only_solver = dataclasses.replace(cfg, solvers=[cfg.solver(solver)])
+        run(only_solver, {solver: tags[solver]})
+        return
+
+    real_loop = experiment.per_solver_loop
+
+    def crash_on_solver(cfg, tags, names, work, **kwargs):
+        def work_or_crash(name, t):
+            if name == solver:
+                raise KeyboardInterrupt
+            work(name, t)
+
+        return real_loop(cfg, tags, names, work_or_crash, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(experiment, "per_solver_loop", crash_on_solver)
+        with pytest.raises(KeyboardInterrupt):
+            run(cfg, tags)
+    run(cfg, tags, resume=True)
+
+
+@pytest.mark.parametrize("how", ["only", "solvers", "continue"])
+@pytest.mark.parametrize("kernel_name", _PARTIAL_KERNELS)
+def test_partial_rerun_saves_what_a_full_run_saves(
+    kernel_name, how, ns_grid_tags, tmp_path, monkeypatch
+):
+    """``--only``, ``-s`` and ``--continue`` on one solver save what a full run does."""
+    from mosaic.benchmarks.core import experiment
+
+    cfg, tags = ns_grid_tags
+    monkeypatch.setattr(cfg, "experiments", dict(cfg.experiments))
+    monkeypatch.setattr(cfg, "plot_fns", dict(cfg.plot_fns))
+    exp_key = _register_partial_kernel(cfg, kernel_name)
+    run = cfg.experiments[exp_key].fn
+    # The cost checks compare timings, which no two runs share.
+    monkeypatch.delitem(cfg.status_checks, "cost", raising=False)
+
+    ran: list[str] = []
+    real_loop = experiment.per_solver_loop
+
+    def record_solvers(cfg, tags, names, *args, **kwargs):
+        ran.extend(names)
+        return real_loop(cfg, tags, names, *args, **kwargs)
+
+    monkeypatch.setenv("MOSAIC_RESULTS_DIR", str(tmp_path / "full"))
+    with monkeypatch.context() as m:
+        m.setattr(experiment, "per_solver_loop", record_solvers)
+        run(cfg, tags)
+    full = _saved_run(cfg, exp_key)
+
+    # One in the middle, so it has peers that ran before and after it.
+    solver = ran[len(ran) // 2]
+    if how == "continue":
+        monkeypatch.setenv("MOSAIC_RESULTS_DIR", str(tmp_path / "resumed"))
+    _run_partially(how, cfg, tags, exp_key, solver, monkeypatch)
+    _assert_same_run(_saved_run(cfg, exp_key), full)

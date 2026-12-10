@@ -1,10 +1,13 @@
 name: openfoam_navier_stokes_grid
 version: "0.1.0"
 description: >
-  OpenFOAM icoFoam PISO solver run as a forward-only reference baseline (C++ subprocess). No
+  OpenFOAM icoFoam PISO solver (foamRun incompressibleFluid when a body force or drag is set)
+  run as a forward-only reference baseline (C++ subprocess). No
   reverse-mode AD; used to anchor cross-solver comparisons.
 build_config:
-  package_data: []
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
+    - ["./case_templates", "/tesseract/case_templates"]
 
   extra_packages:
     - wget
@@ -21,17 +24,3 @@ build_config:
           apt-get update && \
           apt-get install -y --no-install-recommends openfoam12 && \
           rm -rf /var/lib/apt/lists/*
-
-metadata:
-  mosaic:
-    name: "OpenFOAM"
-    backend: cpp
-    family: projection
-    scheme: "icoFoam PISO"
-    discretization: FV
-    numerics: "PISO/PIMPLE, Euler"
-    ad_strategy: null
-    differentiable: false
-    uses_gpu: false
-    internal_dtype: float64
-    doc_url: "https://www.openfoam.com/documentation/overview"

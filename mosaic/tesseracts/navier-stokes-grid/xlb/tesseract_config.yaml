@@ -6,20 +6,8 @@ description: >
   incompressible Navier–Stokes only to O(Ma²) via Chapman–Enskog expansion.
 build_config:
   base_image: "nvidia/cuda:12.6.3-runtime-ubuntu24.04"
-  package_data: []
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
 env:
   XLA_PYTHON_CLIENT_PREALLOCATE: "false"
-
-metadata:
-  mosaic:
-    name: "XLB"
-    backend: jax
-    family: lbm
-    scheme: "LBM BGK D2Q9/D3Q27"
-    discretization: LBM
-    numerics: Streaming
-    ad_strategy: autodiff
-    differentiable: true
-    uses_gpu: true
-    internal_dtype: float64
-    doc_url: "https://github.com/Autodesk/XLB"
+  XLA_PYTHON_CLIENT_MEM_FRACTION: "0.95"

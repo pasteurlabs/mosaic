@@ -38,7 +38,6 @@ dev = [
     "ruff",
     "pre-commit",
     "pyyaml",
-    "mosaic-shared",
 ]
 
 [project.urls]
@@ -66,18 +65,14 @@ include = [
     "LICENSE",
 ]
 
-[tool.uv.workspace]
-members = ["mosaic/mosaic_shared"]
-
-[tool.uv.sources]
-mosaic-shared = { workspace = true }
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v --tb=short"
 
 [tool.ruff]
-# Set to the lowest supported Python version.
+# Set to the lowest supported Python version anywhere in the repo. That is
+# mosaic_shared's (3.10), which runs inside the solver containers, rather than
+# the harness's own requires-python.
 target-version = "py310"
 
 # Set the target line length for formatting.

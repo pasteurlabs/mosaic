@@ -5,7 +5,8 @@ description: >
   (E_max − E_min)·ρ^p — the PyTorch backend in structural-mesh. Gradient ∂C/∂ρ via
   PyTorch autograd through the FE solve (implicit-function-theorem adjoint); GPU-native.
 build_config:
-  package_data: []
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
   # No CUDA base image needed: the cu121 torch wheel installs its own CUDA
   # runtime via nvidia-* pip packages. The GPU driver is injected at runtime
   # by nvidia-container-toolkit on the host.
@@ -16,17 +17,3 @@ build_config:
 env:
   TORCH_CUDA_ARCH_LIST: "7.0;7.5;8.0;8.6;9.0"
   LD_LIBRARY_PATH: "/python-env/lib/python3.11/site-packages/torch/lib:${LD_LIBRARY_PATH}"
-
-metadata:
-  mosaic:
-    name: "torch-fem"
-    backend: pytorch
-    family: fem
-    scheme: "FEM HEX8 linear elasticity (SIMP, PyTorch autograd adjoint)"
-    discretization: FE
-    numerics: "CG+Jacobi"
-    ad_strategy: hybrid
-    differentiable: true
-    uses_gpu: true
-    internal_dtype: float64
-    doc_url: "https://github.com/meyer-nils/torch-fem"

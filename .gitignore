@@ -27,7 +27,7 @@ Thumbs.db
 # Quarto
 _site/
 .quarto/
-docs/solvers.qmd
+docs/_build/
 
 # LaTeX
 *.aux
@@ -52,7 +52,7 @@ mosaic-results/
 uv.lock
 .ruff_cache/
 
-/.quarto/
-
 # Version file (auto-generated)
 mosaic/_version.py
+
+**/*.quarto_ipynb

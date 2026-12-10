@@ -20,7 +20,7 @@ def test_load_template():
     """Loading a known template must return a fully-populated DomainTemplate."""
     tpl = load_template("ns-periodic")
     assert tpl.name == "ns-periodic"
-    assert tpl.schema_module == "mosaic_shared.problems.navier_stokes_grid"
+    assert tpl.schema_module == "mosaic.mosaic_shared.problems.navier_stokes_grid"
     assert tpl.output_key == "result"
     assert tpl.ic_key == "v0"
     assert tpl.source_path is not None
@@ -130,6 +130,10 @@ def test_scaffold_creates_files(tmp_path):
 
     assert created["schemas"].exists()
     assert created["schema_init"].exists()
+    # Solvers import the stubs from mosaic.mosaic_shared, so they must land there.
+    assert created["schemas"] == (
+        target / "mosaic_shared" / "problems" / "test_domain" / "schemas.py"
+    )
     assert created["tesseracts_dir"].is_dir()
     assert created["problem_config"].exists()
 
@@ -144,6 +148,18 @@ def test_scaffold_creates_files(tmp_path):
     # intentionally not generated.
     for name in ("ics.py", "physics.py", "experiments.py"):
         assert not (pkg / name).exists(), f"unexpected scaffolded file: {name}"
+
+
+def test_scaffold_refuses_an_existing_domain(tmp_path):
+    """Scaffolding a name that is taken leaves the existing files alone."""
+    tpl = load_template("ns-periodic")
+    target = tmp_path / "mosaic"
+    created = scaffold_domain("test-domain", tpl, target_dir=target)
+    created["problem_config"].write_text("edited\n", encoding="utf-8")
+
+    with pytest.raises(FileExistsError, match="test_domain"):
+        scaffold_domain("test-domain", tpl, target_dir=target)
+    assert created["problem_config"].read_text(encoding="utf-8") == "edited\n"
 
 
 def test_scaffold_generates_valid_python(tmp_path):

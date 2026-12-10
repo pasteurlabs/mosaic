@@ -21,22 +21,6 @@ from mosaic.benchmarks.cli import app
 
 runner = CliRunner()
 
-# ``validate-template`` imports the template's ``schema_module``
-# (e.g. ``mosaic_shared.problems.navier_stokes_grid``). Those modules are
-# only importable when ``mosaic_shared`` is installed as a top-level
-# package — true inside the tesseract runtime / a full dev environment, not
-# in a minimal test environment. Mirror the gate used in test_schemas.py.
-_missing_runtime_deps = False
-try:
-    import mosaic_shared.schema_types  # noqa: F401
-except ModuleNotFoundError:
-    _missing_runtime_deps = True
-
-needs_runtime = pytest.mark.skipif(
-    _missing_runtime_deps,
-    reason="mosaic_shared not installed as a top-level package",
-)
-
 
 # ── compare ───────────────────────────────────────────────────────────────────
 
@@ -93,7 +77,6 @@ def test_validate_template_unknown_name_exits_nonzero():
     assert isinstance(result.exception, FileNotFoundError)
 
 
-@needs_runtime
 def test_validate_template_known_template_succeeds():
     """A built-in template passes validation."""
     result = runner.invoke(app, ["validate-template", "ns-periodic"])
@@ -174,6 +157,22 @@ def test_new_domain_unknown_template_errors():
     assert isinstance(result.exception, FileNotFoundError)
 
 
+# ── ics ───────────────────────────────────────────────────────────────────────
+
+
+def test_ics_generates_and_replots_every_ic(tmp_path):
+    """`ics` runs each registered IC, and `--plots-only` redraws them."""
+    result = runner.invoke(app, ["ics", "-p", "thermal-mesh", "-o", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "thermal-mesh" / "ics" / "uniform" / "params.json").exists()
+
+    result = runner.invoke(
+        app, ["ics", "-p", "thermal-mesh", "-o", str(tmp_path), "--plots-only"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "uniform" in result.output
+
+
 # ── build ─────────────────────────────────────────────────────────────────────
 
 
@@ -189,6 +188,34 @@ def test_build_unknown_problem_records_failure(monkeypatch):
     result = runner.invoke(app, ["build", "-p", "definitely-not-a-real-problem"])
     assert result.exit_code == 1
     assert "definitely-not-a-real-problem" in result.output
+
+
+def test_build_skips_problems_without_a_matching_solver(monkeypatch):
+    """`build -s XLB` builds XLB where it exists and skips the mesh problems."""
+    from mosaic.benchmarks import cli as cli_mod
+
+    built = []
+
+    def _fake_build_all(cfg, max_workers=2):
+        built.append((cfg.name, [s.name for s in cfg.solvers]))
+        return {}
+
+    monkeypatch.setattr(cli_mod, "build_all", _fake_build_all)
+
+    result = runner.invoke(app, ["build", "-p", "ns-grid,structural-mesh", "-s", "XLB"])
+    assert result.exit_code == 0, result.output
+    assert built == [("ns-grid", ["XLB"])]
+
+
+def test_build_unknown_solver_fails_fast(monkeypatch):
+    """`build -s <typo>` names the typo and exits 1 before building anything."""
+    from mosaic.benchmarks import cli as cli_mod
+
+    monkeypatch.setattr(cli_mod, "build_all", lambda cfg, max_workers=2: {})
+
+    result = runner.invoke(app, ["build", "-s", "XBL"])
+    assert result.exit_code == 1
+    assert "Unknown solver 'XBL'" in result.output
 
 
 # ── run: -s validation across problems ──────────────────────────────────────────
@@ -249,6 +276,35 @@ def test_run_flat_solvers_reverse_direction_passes_validation(stop_before_run):
         )
 
 
+def test_run_single_experiment_reports_ok(monkeypatch):
+    """``-e <suite>/<exp>`` counts against the one experiment asked for, not
+    every experiment in the suite."""
+    from mosaic.benchmarks.cli import run as run_mod
+    from mosaic.benchmarks.problems import get_config
+
+    monkeypatch.setattr(
+        run_mod,
+        "run_suite",
+        lambda cfg, tags, exps, to_run=None, **kw: {n: {} for n in to_run or exps},
+    )
+    run_status: dict = {}
+    run_mod._run_suites_for_problem(
+        "ns-grid",
+        ["gradient"],
+        get_config("ns-grid"),
+        {},
+        ["fd_check"],
+        plots_only=False,
+        no_plots=True,
+        traceback=False,
+        debug=False,
+        gpus=None,
+        experiments="gradient/fd_check",
+        run_status=run_status,
+    )
+    assert run_status == {("ns-grid", "gradient"): ("ok", "")}
+
+
 def test_run_genuine_typo_still_fails_fast(stop_before_run):
     """A name on no registered problem is a real typo and must still exit 1 at
     validation — before the per-problem loop (the sentinel) is ever reached."""
@@ -261,3 +317,82 @@ def test_run_genuine_typo_still_fails_fast(stop_before_run):
     assert not isinstance(result.exception, _StopBeforeRun)
     assert "Unknown solver 'TopOptt.jl'" in result.output
     assert "TopOpt.jl" in result.output  # "did you mean" suggestion
+
+
+def test_run_plots_only_debug_plots_the_debug_results(monkeypatch):
+    from mosaic.benchmarks.problems import get_config
+
+    cfg = get_config("ns-grid")
+    calls = []
+    monkeypatch.setitem(
+        cfg.plot_fns, "forward/baseline", lambda _cfg, **kw: calls.append(kw)
+    )
+
+    result = runner.invoke(
+        app,
+        ["run", "--plots-only", "--debug", "-p", "ns-grid", "-e", "forward/baseline"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls == [{"suffix": "_debug"}]
+
+
+def test_run_plots_only_draws_fanned_out_experiments(monkeypatch, tmp_path):
+    """``forward/agreement`` runs as ``agreement/tgv`` and ``agreement/multimode``;
+    its plot is still drawn."""
+    from mosaic.benchmarks.core.io import RESULTS_DIR_ENV
+    from mosaic.benchmarks.problems import get_config
+
+    monkeypatch.setenv(RESULTS_DIR_ENV, str(tmp_path))
+    cfg = get_config("ns-grid")
+    drawn = []
+    for key in [k for k in cfg.plot_fns if k.startswith("forward/")]:
+        monkeypatch.setitem(
+            cfg.plot_fns, key, lambda _cfg, _key=key, **kw: drawn.append(_key)
+        )
+
+    result = runner.invoke(
+        app, ["run", "--plots-only", "-p", "ns-grid", "--suites", "forward"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert drawn.count("forward/agreement") == 1
+    assert drawn.count("forward/physical_laws") == 1
+
+
+# ── status ────────────────────────────────────────────────────────────────────
+
+
+def test_status_unknown_format_is_a_usage_error(monkeypatch, tmp_path):
+    """`status --format markdown` errors instead of printing the rich table."""
+    from mosaic.benchmarks.core.io import RESULTS_DIR_ENV
+
+    monkeypatch.setenv(RESULTS_DIR_ENV, str(tmp_path))
+    result = runner.invoke(
+        app, ["status", "-p", "thermal-mesh", "--format", "markdown"]
+    )
+    assert result.exit_code == 2
+    assert "markdown" in result.output
+
+
+def test_status_unknown_suite_is_a_usage_error(monkeypatch, tmp_path):
+    """`status --suites forwrd` errors instead of printing an empty table."""
+    from mosaic.benchmarks.core.io import RESULTS_DIR_ENV
+
+    monkeypatch.setenv(RESULTS_DIR_ENV, str(tmp_path))
+    result = runner.invoke(app, ["status", "-p", "thermal-mesh", "--suites", "forwrd"])
+    assert result.exit_code == 2
+    assert "forwrd" in result.output
+
+
+def test_status_json_keeps_warnings_out_of_stdout(monkeypatch, tmp_path):
+    """A warning about one problem goes to stderr, so stdout still parses as JSON."""
+    from mosaic.benchmarks.core.io import RESULTS_DIR_ENV
+
+    monkeypatch.setenv(RESULTS_DIR_ENV, str(tmp_path))
+    result = runner.invoke(
+        app, ["status", "-p", "ns-grd,thermal-mesh", "--format", "json"]
+    )
+    assert result.exit_code == 0
+    assert list(json.loads(result.stdout)["problems"]) == ["thermal-mesh"]
+    assert "ns-grd" in result.stderr

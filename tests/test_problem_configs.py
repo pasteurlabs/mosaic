@@ -11,6 +11,7 @@ import sys
 
 import pytest
 
+from mosaic.benchmarks.core.config import discover_solvers
 from mosaic.benchmarks.problems import PROBLEMS, get_config
 
 
@@ -27,8 +28,29 @@ def test_all_problems_load():
         assert cfg.name == name
 
 
+def test_discover_solvers_reads_mosaic_yaml(tmp_path):
+    """A solver is a directory with a mosaic.yaml next to its tesseract_config.yaml."""
+    solver = tmp_path / "my-solver"
+    solver.mkdir()
+    (solver / "tesseract_config.yaml").write_text(
+        "name: my_solver_image\ndescription: Solves it.\n"
+    )
+    (solver / "mosaic.yaml").write_text("name: My Solver\nbackend: jax\n")
+    plain = tmp_path / "plain-tesseract"
+    plain.mkdir()
+    (plain / "tesseract_config.yaml").write_text("name: plain\n")
+
+    specs = discover_solvers(tmp_path)
+
+    assert list(specs) == ["my_solver"]
+    spec = specs["my_solver"]
+    assert (spec.name, spec.backend) == ("My Solver", "jax")
+    assert spec.image_tag == "my_solver_image:latest"
+    assert spec.description == "Solves it."
+
+
 def test_problems_load_without_mosaic_shared():
-    """The harness environment does not install ``mosaic_shared``, only images do.
+    """The harness imports ``mosaic.mosaic_shared``; only solvers import ``mosaic_shared``.
 
     The registry skips a problem config that fails to import, so import each
     one directly.
@@ -183,6 +205,8 @@ _LOOSENED_BY_DESIGN: frozenset[str] = frozenset(
     {
         "ns-grid/forward/agreement/multimode",
         "ns-grid/forward/cylinder",
+        "ns-grid/forward/kolmogorov",
+        "ns-grid/forward/kolmogorov_laminar",
         "ns-grid/optimization/drag_opt",
     }
 )
@@ -224,8 +248,13 @@ def _loosens(default: list, override: list) -> bool:
         if factory not in built_in:
             return True
         sign = 1 if _LOOSER_WHEN_HIGHER[factory] else -1
-        if any(sign * (built_in[factory][k] - v) > 0 for k, v in params.items()):
-            return True
+        for k, v in params.items():
+            w = built_in[factory][k]
+            numeric = isinstance(v, int | float) and isinstance(w, int | float)
+            # A changed non-numeric parameter, e.g. max_error's ``at``, narrows
+            # what the check judges.
+            if (numeric and sign * (w - v) > 0) or (not numeric and w != v):
+                return True
     return False
 
 

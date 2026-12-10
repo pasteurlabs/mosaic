@@ -47,6 +47,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -55,22 +56,29 @@ import numpy as np
 
 from mosaic.benchmarks.core.config import Problem
 from mosaic.benchmarks.core.console import console
-from mosaic.benchmarks.core.hardware import ResourceSampler, merge_hardware
+from mosaic.benchmarks.core.hardware import merge_hardware
 from mosaic.benchmarks.core.harness import classify_failure
 from mosaic.benchmarks.core.io import (
     experiment_dir,
     results_dir,
     save_field_snapshots_npz,
     save_harness_result,
+    try_load_json,
 )
 from mosaic.benchmarks.core.memory import MemoryPoller, container_id_from_tesseract
 from mosaic.benchmarks.core.partial import (
+    done_solvers_in_partial,
     filter_resumable_solvers,
     load_partial_solvers,
     write_partial,
     write_partial_snapshots,
 )
-from mosaic.benchmarks.core.runner import current_worker_context, per_solver_loop
+from mosaic.benchmarks.core.runner import (
+    container_death_report,
+    current_worker_context,
+    per_solver_loop,
+    restart_container,
+)
 from mosaic.benchmarks.core.utils import (
     active_differentiable_solvers,
     iter_runs,
@@ -144,6 +152,8 @@ def _emit_sweep_failure(
             f"expected at large sizes[/]"
         )
         return
+    # For a dead container, print how it exited instead of the dropped connection.
+    short = metrics.get("container_exit") or short
     console_.print(
         f"  [{color}]{name}[/] [red]FAIL[/] {label} ({failure_type})"
         + (f": {short}" if short else "")
@@ -153,6 +163,22 @@ def _emit_sweep_failure(
         f"{name} failed at {label} ({failure_type})" + (f": {short}" if short else ""),
         title=f"Benchmark solver failure: {name}",
     )
+
+
+def _record_container_death(t: Any, metrics: dict) -> None:
+    """Add how ``t``'s container stopped to a ``container_died`` failure record."""
+    try:
+        report = container_death_report(t)
+    except Exception as exc:
+        report = {
+            "container_exit": f"could not inspect the container: "
+            f"{type(exc).__name__}: {exc}"
+        }
+    if report is None:
+        return
+    if "container_log" in report:
+        report["container_log"] = _truncate_error(report["container_log"])
+    metrics.update(report)
 
 
 def _flatten_by_solver(by_solver: dict, sweep_key: str | None) -> list[dict]:
@@ -236,6 +262,10 @@ def merge_results(a: dict, b: dict) -> dict:
         b_val = b.get("provenance", {}).get(key, {})
         if a_val or b_val:
             merged.setdefault("provenance", {})[key] = {**a_val, **b_val}
+    a_failures = a.get("_solver_failures") or {}
+    b_failures = b.get("_solver_failures") or {}
+    if a_failures or b_failures:
+        merged["_solver_failures"] = {**a_failures, **b_failures}
     # Merge extras
     a_extras = a.get("extras", {})
     b_extras = b.get("extras", {})
@@ -266,6 +296,9 @@ class KernelContext:
         default_factory=dict
     )  # full per-run payload for kernel-specific config
     seed: int = 0
+    # The experiment's results directory, with the ``_debug`` suffix in
+    # --debug runs. Kernels that checkpoint their own progress write there.
+    out_dir: Path | None = None
 
 
 Kernel = Callable[[Any, KernelContext], dict]
@@ -409,8 +442,9 @@ def run_experiment(
 
         if sweep_mode == "limits" and gpu_ids is None:
             console.print(
-                f"  [yellow]WARN[/] {exp_key}: gpu_ids not set — solvers share all "
-                "GPUs. Pass --gpu-ids 0 1 2 3 for isolated per-GPU OOM measurements."
+                f"  [yellow]WARN[/] {exp_key}: no --gpus given — each solver sees "
+                "every GPU. Pass --gpus to pin each solver to one GPU for per-GPU "
+                "OOM limits."
             )
 
         # Compute out_dir early so filter_resumable_solvers and
@@ -439,6 +473,10 @@ def run_experiment(
         by_solver, snapshots = load_partial_solvers(
             out_dir, [n for n in resumable if n not in selected]
         )
+        if not selected and not by_solver:
+            # No solver to run and none to resume (e.g. --only selected no
+            # cell here): saving would stamp the result on disk as current.
+            continue
         if sweep_key is not None:
             by_value = {str(v): v for v in sweep_values}
             for n, entry in by_solver.items():
@@ -468,6 +506,7 @@ def run_experiment(
             _run_output_key: str = run_output_key,
             _run: dict = run,
             _seed: int = seed,
+            _out_dir: Path = out_dir,
         ) -> KernelContext:
             _ic = _ic_per_val[val] if _ic_per_val is not None else _base_ic
             phys = {**_base_phys, "domain_extent": domain_extent}
@@ -486,6 +525,7 @@ def run_experiment(
                 domain_extent=domain_extent,
                 run=_run,
                 seed=_seed,
+                out_dir=_out_dir,
             )
 
         def _absorb(
@@ -511,22 +551,25 @@ def run_experiment(
                 _shared_extras.setdefault(k, np.asarray(v))
 
         def _call_with_sampler(name: str, t: Any, val: Any) -> dict:
-            """Run one kernel invocation with a cheap before/after VRAM+RAM sampler.
+            """Run one kernel invocation under a :class:`MemoryPoller`.
 
-            The sampler's ``vram_peak_mib`` / ``ram_peak_mib`` get merged into
+            The poller's ``vram_peak_mib`` / ``ram_peak_mib`` get merged into
             the kernel's metrics via :func:`dict.setdefault`, so kernels that
-            already compute their own resource stats (cost suite — true peak
-            via ``run_timed_trials``) take precedence. Sampler overhead is a
-            handful of NVML/psutil calls (~3–5 ms), so we pay it
-            unconditionally; this gives every kernel result a baseline
-            VRAM/RAM read without per-kernel boilerplate.
+            measure their own (the cost suite, over warmup and trials only)
+            take precedence. Each sample is one NVML and one Docker stats
+            query (a few ms) every half second, so every kernel result gets
+            its peak VRAM/RAM without per-kernel boilerplate.
             """
-            with ResourceSampler(gpu_id=current_worker_context().gpu_id) as rs:
+            with MemoryPoller(
+                current_worker_context().gpu_id, container_id_from_tesseract(t)
+            ) as poller:
                 out = kernel_fn(t, _ctx(name, val))
             metrics = out.setdefault("metrics", {})
-            for k, v in rs.summary.items():
+            for k, v in poller.summary.items():
                 if v is not None:
                     metrics.setdefault(k, v)
+            if metrics.get("failure_type") == "container_died":
+                _record_container_death(t, metrics)
             return out
 
         # Partial-result checkpointing: after each solver finishes its
@@ -543,6 +586,7 @@ def run_experiment(
             _snapshots: dict = snapshots,
             _run: dict = run,
             _lock: threading.Lock = _partial_lock,
+            _merge: bool = bool(overrides.get("resume")),
         ) -> None:
             if _snapshots.get(name):
                 write_partial_snapshots(_out_dir, name, _snapshots[name])
@@ -557,6 +601,7 @@ def run_experiment(
                     "params": _run,
                 },
                 _lock,
+                merge=_merge,
             )
 
         def _work(
@@ -593,6 +638,7 @@ def run_experiment(
             if sweep_mode == "default":
                 color = cfg.solver(name).color
                 stopped_at: int | None = None
+                skip_reason = ""
                 for idx, val in enumerate(_sweep_values):
                     out = _call_with_sampler(name, t, val)
                     metrics = out.get("metrics", {})
@@ -621,16 +667,33 @@ def run_experiment(
                         )
                     if stop_reason is not None and stop_reason != "error":
                         stopped_at = idx
+                        skip_reason = (
+                            f"skipped after sweep stopped at {_sweep_key}={val}"
+                        )
                         break
+                    # Serve a new container so the remaining values run.
+                    if metrics.get(
+                        "failure_type"
+                    ) == "container_died" and idx + 1 < len(_sweep_values):
+                        try:
+                            restart_container(t)
+                        except Exception as rex:
+                            stopped_at = idx
+                            skip_reason = (
+                                f"skipped: container could not be restarted after "
+                                f"{_sweep_key}={val} ({type(rex).__name__}: {rex})"
+                            )
+                            console.print(f"  [{color}]{name}[/] [red]{skip_reason}[/]")
+                            break
+                        console.print(
+                            f"  [{color}]{name}[/] container restarted after "
+                            f"{_sweep_key}={val}"
+                        )
                 if stopped_at is not None:
                     # Distinct, visible "skipped" state — NOT ``None``/``{}``,
                     # which is indistinguishable from "never selected". The
                     # status classifier treats it as a benign "didn't run" and
                     # the cost plots draw it as a gap rather than a data point.
-                    skip_reason = (
-                        f"skipped after sweep stopped at "
-                        f"{_sweep_key}={_sweep_values[stopped_at]}"
-                    )
                     for remaining in _sweep_values[stopped_at + 1 :]:
                         solver_results[remaining] = {
                             "status": "skipped",
@@ -697,6 +760,10 @@ def run_experiment(
                         "wall_time_s": step_wall,
                         **mem,
                     }
+                    # Every later value is skipped, so the container is not
+                    # restarted here.
+                    if failure_type == "container_died":
+                        _record_container_death(t, solver_results[val])
                     fail_reason = (
                         f"first failure at {_sweep_key}={val} ({failure_type})"
                     )
@@ -802,6 +869,21 @@ def run_experiment(
             wall_time_s=wall_times,
             debug=bool(overrides.get("debug")),
         )
+        # Once result.json holds every solver the checkpoint lists (its result
+        # or its failure), it is no longer a point to resume from. Left behind,
+        # it would make a later --continue skip those solvers, including the
+        # cells --only reruns. result.json also holds solvers that earlier runs
+        # saved, which a run narrowed by -s or --only doesn't hold itself.
+        on_disk = try_load_json(out_dir / "result.json") or {}
+        saved = (
+            set(by_solver)
+            | set(solver_failures)
+            | {entry["solver"] for entry in on_disk.get("results", [])}
+            | set(on_disk.get("_solver_failures") or {})
+        )
+        if done_solvers_in_partial(out_dir / "result_partial.json") <= saved:
+            for partial in ("result_partial.json", "result_partial.npz"):
+                (out_dir / partial).unlink(missing_ok=True)
         all_results = result
 
     return all_results
