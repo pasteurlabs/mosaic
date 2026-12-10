@@ -69,8 +69,24 @@ def _nvidia_versions() -> dict:
 # JULIA_NUM_THREADS, NUMEXPR_MAX_THREADS, ...).
 _THREAD_ENV = re.compile(r"^(OMP|KMP|GOMP|MKL)_|THREAD")
 
+# Thread-count environment of each solver container the runner started, by
+# image tag. Containers of one image share it, restarts included.
+_container_thread_env: dict[str, dict[str, str]] = {}
 
-def get_hardware_info() -> dict:
+
+def record_container_thread_env(tag: str, env: list[str] | None) -> None:
+    """Keep the thread-count variables of a container's ``KEY=value`` *env*.
+
+    *env* is ``Config.Env`` from ``docker inspect``: the image's ``ENV``
+    plus what was passed when the container started.
+    """
+    pairs = (e.partition("=")[::2] for e in env or [])
+    _container_thread_env[tag] = {
+        k: v for k, v in sorted(pairs) if _THREAD_ENV.search(k)
+    }
+
+
+def get_hardware_info(tags: dict[str, str] | None = None) -> dict:
     """Return a dict describing the machine a result was measured on.
 
     Keys:
@@ -83,8 +99,12 @@ def get_hardware_info() -> dict:
       * ``ram_gb`` (float): total RAM.
       * ``thread_env`` (dict[str, str]): thread-count environment variables of
         the harness process, empty when none is set. Containers do not
-        inherit them; a solver's own settings are in the ``env:`` of its
-        ``tesseract_config.yaml``.
+        inherit them.
+      * ``container_thread_env`` (dict[str, dict[str, str]]): per solver in
+        *tags* (solver name → image tag), the thread-count environment
+        variables of its container. Solvers without a container started by
+        this process (in-process Tesseracts) are left out, and so is the key
+        when none is left.
 
     Any key is omitted if the underlying query fails.
     """
@@ -118,6 +138,13 @@ def get_hardware_info() -> dict:
     info["thread_env"] = {
         k: v for k, v in sorted(os.environ.items()) if _THREAD_ENV.search(k)
     }
+    container_env = {
+        solver: _container_thread_env[tag]
+        for solver, tag in (tags or {}).items()
+        if tag in _container_thread_env
+    }
+    if container_env:
+        info["container_thread_env"] = container_env
     return info
 
 
@@ -127,7 +154,9 @@ def hardware_by_solver(result: dict) -> dict[str, dict]:
     A result written by one run carries a single ``extras.hardware`` record
     for every solver that produced metrics. Merging results from different
     machines (the CPU and GPU jobs in CI) replaces it with a per-solver
-    ``extras.hardware_by_solver`` map, see :func:`merge_hardware`.
+    ``extras.hardware_by_solver`` map, see :func:`merge_hardware`. A
+    record's ``container_thread_env`` stays keyed by solver and covers every
+    solver of the run that wrote it.
     """
     extras = result.get("extras", {})
     if "hardware_by_solver" in extras:

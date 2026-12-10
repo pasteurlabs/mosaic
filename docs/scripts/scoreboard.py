@@ -38,6 +38,7 @@ from __future__ import annotations
 import html
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -365,6 +366,7 @@ def _times_by_n(data: dict) -> dict[str, dict[float, dict]]:
             else math.nan,
             "vram": m.get("vram_peak_mib"),
             "ram": m.get("ram_peak_mib"),
+            "cpu_busy": m.get("cpu_busy_mean"),
         }
     return out
 
@@ -396,6 +398,17 @@ def _sweep_point(results_dir: Path, problem: str, label: str, value) -> str:
 
 def _gpu_names(record: dict) -> set[str]:
     return {str(g).split(",")[0].strip() for g in record.get("gpus") or []}
+
+
+def _cpu_name(record: dict) -> str:
+    """``AMD EPYC 7763 (8 cores)``: the CPU model without vendor suffixes and
+    the physical core count, ``""`` without a model."""
+    cpu = re.sub(
+        r"\(R\)|\(TM\)|\d+-Core|Processor|CPU", "", str(record.get("cpu") or "")
+    )
+    cpu = " ".join(cpu.split())
+    cores = record.get("cpu_physical_cores")
+    return f"{cpu} ({cores} cores)" if cpu and cores else cpu
 
 
 def comparison_n(
@@ -461,6 +474,7 @@ def _relative_cost(
             "first": t["first"],
             "vram": t["vram"],
             "ram": t["ram"],
+            "cpu_busy": t["cpu_busy"],
             "n": n,
             "within_noise": within_noise,
         }
@@ -629,6 +643,7 @@ def compute(results_dir: Path, solver_meta: dict[str, dict[str, dict]]) -> dict 
         # machine's GPUs, whether or not the solver used them.
         gpu = {n: bool(meta.get(n, {}).get("gpu", True)) for n in names}
         gpu_models: set[str] = set()
+        cpu_models: set[str] = set()
         cost_n: dict[bool, float | None] = {}
         if has_cost:
             times: dict[str, dict[str, dict[float, dict]]] = {}
@@ -637,6 +652,8 @@ def compute(results_dir: Path, solver_meta: dict[str, dict[str, dict]]) -> dict 
                 for n, record in hardware(data).items():
                     if gpu.get(n):
                         gpu_models |= _gpu_names(record)
+                    elif n in gpu and _cpu_name(record):
+                        cpu_models.add(_cpu_name(record))
                 times[label] = _times_by_n(data)
             for on_gpu in (True, False):
                 group = [n for n in names if gpu[n] is on_gpu]
@@ -729,6 +746,7 @@ def compute(results_dir: Path, solver_meta: dict[str, dict[str, dict]]) -> dict 
                 "cost_n": cost_n,
                 "accuracy_target": spec["error"] if accuracy_cost else None,
                 "gpu_model": gpu_models.pop() if len(gpu_models) == 1 else "",
+                "cpu_model": cpu_models.pop() if len(cpu_models) == 1 else "",
                 "has_effort": bool(records),
                 "rows": out_rows,
             }
@@ -905,6 +923,8 @@ def _cost_td(v: dict | None) -> str:
         tip += f"\nFirst call {v['first']:.3g} s"
     if v["within_noise"]:
         tip += "\nWithin the spread of the fastest solver's trials"
+    if _finite(v["cpu_busy"]):
+        tip += f"\nAverage CPU use {v['cpu_busy']:.1f} cores"
     return (
         f'<td class="ck-cost" data-sort="{v["seconds"]}" title="{_esc(tip)}">'
         f'{_seconds(v["seconds"])}<span class="ck-part">{rel}</span></td>'
@@ -979,7 +999,7 @@ def render_setup(setup: dict, *, link: str = "", heading: bool = True) -> str:
         if not rows:
             continue
         n = setup["cost_n"].get(gpu)
-        device = setup["gpu_model"] if gpu else ""
+        device = setup["gpu_model"] if gpu else setup["cpu_model"]
         best = min(
             (
                 r["plateau"]["seconds"]

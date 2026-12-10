@@ -1353,7 +1353,7 @@ _PARTIAL_KERNELS = (
 )
 
 # Metrics measured afresh on every run: timings (``cost_time_s`` is the status
-# cell's) and memory peaks.
+# cell's), memory peaks and CPU use.
 _MEASURED = {
     "mean",
     "std",
@@ -1363,6 +1363,7 @@ _MEASURED = {
     "cost_time_s",
     "ram_peak_mib",
     "vram_peak_mib",
+    "cpu_busy_mean",
 }
 
 

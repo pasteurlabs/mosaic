@@ -24,6 +24,7 @@ import numpy as np
 from tesseract_jax import apply_tesseract
 
 from mosaic.benchmarks.core.experiment import KernelContext, kernel
+from mosaic.benchmarks.core.hardware import get_hardware_info
 from mosaic.benchmarks.core.io import save_npz_merged
 from mosaic.benchmarks.core.utils import active_differentiable_solvers
 from mosaic.benchmarks.problems.shared.optimization import _run_lbfgs, _run_optim
@@ -122,6 +123,7 @@ def _conductivity_recovery_aggregate(
         sweep_key=None,
         sweep_values=None,
         results=_flatten_by_solver(by_solver, None),
+        extras={"hardware": get_hardware_info(_kw.get("tags"))},
     )
 
 
