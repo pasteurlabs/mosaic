@@ -327,6 +327,21 @@ def _setup_cache_key(*arrays: np.ndarray, params: tuple[float, ...]) -> str:
     return h.hexdigest()
 
 
+def _volume_measure(pts: np.ndarray, cells: np.ndarray):
+    """Q1 stiffness with DG0 material needs two Gauss points per axis on affine HEX8 cells."""
+    vertices = pts[cells]
+    origin = vertices[:, 0]
+    edges = vertices[:, [1, 3, 4]] - origin[:, None]
+    a, b, c = edges.transpose(1, 0, 2)
+    opposite = vertices[:, [2, 5, 7, 6]] - origin[:, None]
+    predicted = np.stack((a + b, a + c, b + c, a + b + c), axis=1)
+    # A local edge scale keeps this test independent of placement and mesh grading.
+    scale = np.max(np.abs(edges), axis=(1, 2))[:, None, None]
+    if np.all(np.abs(opposite - predicted) <= 1e-10 * scale):
+        return dx(degree=2)
+    return dx
+
+
 def _build_reduced_functional(
     rho_values: np.ndarray,
     pts: np.ndarray,
@@ -391,7 +406,12 @@ def _build_reduced_functional(
     # ---- SIMP stiffness --------------------------------------------------
     E_min_val = Constant(xmin * E_max)
     E_max_val = Constant(E_max)
-    E_field = E_min_val + (E_max_val - E_min_val) * rho_fn ** Constant(penal)
+    # An integer-valued exponent is passed as a Python int: UFL estimates
+    # rho**3 as 3 * degree(rho) = 0 for DG0 rho, but rho**Constant(3.0) (any
+    # non-integer exponent) as degree(rho) + 2, raising the quadrature degree
+    # of every volume form by 2.
+    p = int(penal) if float(penal).is_integer() else Constant(penal)
+    E_field = E_min_val + (E_max_val - E_min_val) * rho_fn**p
 
     nu_c = Constant(nu)
     lam = E_field * nu_c / ((1 + nu_c) * (1 - 2 * nu_c))
@@ -408,6 +428,7 @@ def _build_reduced_functional(
     u = TrialFunction(V)
     v = TestFunction(V)
 
+    dx = _volume_measure(pts, cells)
     a = inner(sigma(u), epsilon(v)) * dx
 
     # ---- Neumann BCs (surface tractions, via tagged boundary IDs) --------

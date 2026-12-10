@@ -14,8 +14,11 @@ def test_compliance_vjp(prescribed: bool) -> None:
     """Check the solve count and directional derivative for both boundary conditions."""
     pytest.importorskip("firedrake")
     from firedrake.petsc import PETSc
-    from mosaic_shared.problems.structural_mesh.schemas import make_default_inputs
     from tesseract_core import Tesseract
+
+    from mosaic.mosaic_shared.problems.structural_mesh.schemas import (
+        make_default_inputs,
+    )
 
     inputs = make_default_inputs(nx=4, ny=2, nz=2)
     if prescribed:

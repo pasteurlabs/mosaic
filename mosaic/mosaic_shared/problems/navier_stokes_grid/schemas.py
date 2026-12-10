@@ -23,15 +23,16 @@ Solvers with extra inputs (e.g. ``inner_steps``) should subclass the result of
 """
 
 import numpy as np
-from mosaic_shared.schema_types import (
+from pydantic import BaseModel, Field, model_validator
+from tesseract_core.runtime import Array, Float32
+
+from ...schema_types import (
     BCType,
     GridBC,
     GridObstacle,
     GridScalarField,
     GridVectorField,
 )
-from pydantic import BaseModel, Field, model_validator
-from tesseract_core.runtime import Array, Float32
 
 
 def make_vortex_ic(N: int = 64, L: float = 2 * np.pi, seed: int = 42) -> np.ndarray:
