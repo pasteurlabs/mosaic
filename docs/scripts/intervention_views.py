@@ -3,8 +3,8 @@
 
 """Render the solvers' intervention records for the docs pages.
 
-Two views of the same records (``metadata.mosaic`` in each
-``tesseract_config.yaml``, format in ``mosaic/benchmarks/core/interventions.py``):
+Two views of the same records (each tesseract's ``mosaic.yaml``, format in
+``mosaic/benchmarks/core/interventions.py``):
 
 * results pages (``generate_results.py``): an effort and a deviations column
   per setup, with the detail on hover, and a filter by effort level;

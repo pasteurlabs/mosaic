@@ -316,9 +316,9 @@ def load_solver(path: Path) -> dict | None:
     physics, backend = path.parent.name, path.name
     spec = _get_spec(physics, backend)
 
-    # The YAML metadata.mosaic block is the authoritative per-container
-    # source; SolverSpec is used only as a fallback when a key is missing.
-    yaml_mosaic = (config.get("metadata") or {}).get("mosaic") or {}
+    # mosaic.yaml is the authoritative per-container source; SolverSpec is
+    # used only as a fallback when a key is missing.
+    yaml_mosaic = views.iv.load_meta(path)
     setups = views.iv.DOMAIN_SETUPS.get(physics, ())
     record, _ = views.iv.parse_record(yaml_mosaic, setups or None)
 
@@ -343,6 +343,7 @@ def load_solver(path: Path) -> dict | None:
         "ad_strategy": yaml_mosaic.get(
             "ad_strategy", spec["ad_strategy"] if spec else None
         ),
+        "gradient_method": (yaml_mosaic.get("gradient_method") or "").strip(),
         "doc_url": yaml_mosaic.get("doc_url") or (spec["doc_url"] if spec else ""),
         "discretization": yaml_mosaic.get("discretization", ""),
         "numerics": yaml_mosaic.get("numerics", ""),
@@ -487,6 +488,7 @@ def render_facts(solver: dict) -> list[str]:
         ("Method", solver["numerics"]),
         ("Backend", solver["backend_lang"]),
         ("AD strategy", _ad_strategy(solver)),
+        ("Gradient", solver["gradient_method"]),
         ("GPU", "yes" if solver["uses_gpu"] is True else "no"),
         ("Upstream documentation", views.linkify(solver["doc_url"])),
         ("Source", f"[`{solver['path']}`]({_REPO_URL}/tree/main/{solver['path']})"),

@@ -11,6 +11,7 @@ import sys
 
 import pytest
 
+from mosaic.benchmarks.core.config import discover_solvers
 from mosaic.benchmarks.problems import PROBLEMS, get_config
 
 
@@ -27,8 +28,29 @@ def test_all_problems_load():
         assert cfg.name == name
 
 
+def test_discover_solvers_reads_mosaic_yaml(tmp_path):
+    """A solver is a directory with a mosaic.yaml next to its tesseract_config.yaml."""
+    solver = tmp_path / "my-solver"
+    solver.mkdir()
+    (solver / "tesseract_config.yaml").write_text(
+        "name: my_solver_image\ndescription: Solves it.\n"
+    )
+    (solver / "mosaic.yaml").write_text("name: My Solver\nbackend: jax\n")
+    plain = tmp_path / "plain-tesseract"
+    plain.mkdir()
+    (plain / "tesseract_config.yaml").write_text("name: plain\n")
+
+    specs = discover_solvers(tmp_path)
+
+    assert list(specs) == ["my_solver"]
+    spec = specs["my_solver"]
+    assert (spec.name, spec.backend) == ("My Solver", "jax")
+    assert spec.image_tag == "my_solver_image:latest"
+    assert spec.description == "Solves it."
+
+
 def test_problems_load_without_mosaic_shared():
-    """The harness environment does not install ``mosaic_shared``, only images do.
+    """The harness imports ``mosaic.mosaic_shared``; only solvers import ``mosaic_shared``.
 
     The registry skips a problem config that fails to import, so import each
     one directly.
@@ -76,6 +98,18 @@ def test_ad_strategy_values(problem_config):
         assert spec.ad_strategy in valid, (
             f"{spec.name}: ad_strategy={spec.ad_strategy!r} not in {valid}"
         )
+
+
+def test_gradient_method_set_for_differentiable_solvers(problem_config):
+    """Differentiable solvers describe their gradient, forward-only ones don't."""
+    for spec in problem_config.solvers:
+        differentiable = bool(spec.differentiable) or spec.ad_strategy is not None
+        if differentiable:
+            assert spec.gradient_method, f"{spec.name}: missing gradient_method"
+        else:
+            assert not spec.gradient_method, (
+                f"{spec.name}: gradient_method set on a forward-only solver"
+            )
 
 
 def test_exclusion_keys_are_strings(problem_config):

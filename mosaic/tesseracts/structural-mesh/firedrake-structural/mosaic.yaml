@@ -1,0 +1,63 @@
+name: "Firedrake"
+backend: firedrake
+family: fem
+scheme: "FEM CG1 linear elasticity (SIMP, pyadjoint ReducedFunctional)"
+discretization: FE
+numerics: "Direct (MUMPS)"
+ad_strategy: adjoint
+differentiable: true
+gradient_method: >
+  Discrete adjoint from firedrake-adjoint (pyadjoint). Each VJP replays the recorded
+  forward solve at the requested density, then solves the adjoint system, so it
+  takes one forward and one adjoint solve, both with MUMPS. The tape, the forward
+  and adjoint solvers and the MUMPS symbolic factorization are reused across calls
+  that differ only in the density.
+uses_gpu: false
+internal_dtype: float64
+doc_url: "https://www.firedrakeproject.org/"
+# What it took to run Firedrake here, beyond expressing the setup in UFL.
+# Format: mosaic/benchmarks/core/interventions.py.
+abstraction: framework
+interventions:
+  - id: integer-simp-exponent
+    title: Passes an integer-valued SIMP exponent as an integer
+    level: L0
+    necessity: choice
+    what: >
+      Uses rho**int(penal) when penal is integer-valued, which it always
+      is in the benchmark (3.0), instead of rho**Constant(penal).
+    why:
+      structural:
+        consequences: []
+        symptom: >
+          UFL estimates a non-integer power, including a Constant
+          exponent, as degree(rho) + 2, so every volume form is
+          integrated 2 degrees higher than needed (7 instead of 5 on
+          hexahedra).
+        notes: >
+          Not timed in Firedrake. The same change, together with an
+          exact quadrature rule, made the FEniCS tesseract 2.25 times
+          faster at nx = 128 (see its affine-hex-quadrature record). It
+          could be avoided by passing the exponent to the tesseract as an
+          integer: that needs the input field declared as int | float
+          with default 3, since Pydantic turns an integer input into 3.0
+          for the current float field.
+    provenance: contributor
+  - id: affine-hex-quadrature
+    title: Uses exact two-point Gauss quadrature on affine hexahedra
+    level: L0
+    necessity: choice
+    what: >
+      Set the volume quadrature degree to two when every HEX8 cell is a
+      parallelepiped. Keep the compiler's default on other meshes.
+    why:
+      structural:
+        consequences: [too-slow]
+        symptom: The default rule over-integrates Q1 elasticity on affine cells.
+        evidence: >
+          https://github.com/pasteurlabs/mosaic/pull/404#issuecomment-7261747798
+          (128 x 2 x 64 mesh, one apply and one VJP, 2.189 s before and
+          1.942 s after, median of three warm pairs on one CPU core, with
+          compliance and gradient unchanged byte for byte).
+    provenance: contributor
+deviations: []

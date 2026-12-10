@@ -4,7 +4,7 @@
 """INS.jl ns-grid tesseract on the DFG 2D-1 channel.
 
 The tesseract module loads Julia, so every test here runs against the
-``ins_navier_stokes_grid:latest`` image built from this checkout
+``ins_jl_navier_stokes_grid:latest`` image built from this checkout
 (``mosaic build -p ns-grid -s INS.jl``) and is skipped where that image or
 Docker is missing. It is never built here. The container gets no GPU, so the
 tests run INS.jl's CPU backend.
@@ -19,7 +19,7 @@ from mosaic.benchmarks.problems.navier_stokes_grid import cylinder
 
 from .helpers import channel_inputs, image_available, unsupported_bcs
 
-_IMAGE = "ins_navier_stokes_grid:latest"
+_IMAGE = "ins_jl_navier_stokes_grid:latest"
 
 
 pytestmark = pytest.mark.skipif(

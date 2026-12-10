@@ -34,7 +34,7 @@ The schemas in `mosaic/mosaic_shared/problems/<package>/schemas.py` are the cont
 - The canonical fields carry plain types without [`Differentiable[...]`](https://docs.pasteurlabs.ai/projects/tesseract-core/latest/content/creating-tesseracts/create.html#differentiability). Each solver marks the fields it differentiates, as [Add a solver](add-solver.qmd#subclass-the-canonical-schemas) describes, since solvers of one domain differ in what they can differentiate.
 - `OutputSchema` contains the field that the harness compares across solvers, which the `Problem` names as its `output_key`. `InputSchema` contains the field that receives the initial condition, named as `ic_key`.
 
-The schema package is installed into every solver image of the domain, together with the dependencies declared in `mosaic/mosaic_shared/pyproject.toml`. The harness environment need not have it, so the problem package must import without `mosaic_shared`, which `tests/test_problem_configs.py` checks.
+Every solver directory holds a copy of the whole `mosaic_shared` package, which the `vendor-mosaic-shared` pre-commit hook keeps up to date, so a schema change reaches the solvers with the next commit (see [Add a solver](add-solver.qmd#subclass-the-canonical-schemas)). Solvers import the package as `mosaic_shared`, and harness code as `mosaic.mosaic_shared`. The problem package must import without a top-level `mosaic_shared`, which `tests/test_problem_configs.py` checks.
 
 ## 3. Define the problem
 

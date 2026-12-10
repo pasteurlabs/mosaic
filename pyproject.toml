@@ -38,7 +38,6 @@ dev = [
     "ruff",
     "pre-commit",
     "pyyaml",
-    "mosaic-shared",
 ]
 
 [project.urls]
@@ -65,12 +64,6 @@ include = [
     "README.md",
     "LICENSE",
 ]
-
-[tool.uv.workspace]
-members = ["mosaic/mosaic_shared"]
-
-[tool.uv.sources]
-mosaic-shared = { workspace = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,7 +1,6 @@
 # Copyright 2026 Pasteur Labs. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# ruff: noqa: E402 — sys.path bootstrap must precede the workspace imports below
 """Dummy structural-mesh tesseract — constant scalar compliance for end-to-end tests.
 
 Imports the canonical :class:`InputSchema` / :class:`OutputSchema` from
@@ -23,18 +22,7 @@ runner's ``inprocess:`` prefix routes to
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from typing import Any
-
-# ``mosaic_shared`` lives under ``mosaic/tesseracts/`` as a uv-workspace
-# package. ``Tesseract.from_tesseract_api`` loads this file via
-# ``load_module_from_path``, which bypasses the import machinery that uv
-# wires up — so we have to put the workspace dir on ``sys.path`` ourselves
-# to make the canonical-schema imports below resolve in any environment.
-_TESSERACTS_DIR = Path(__file__).resolve().parents[3] / "tesseracts"
-if str(_TESSERACTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_TESSERACTS_DIR))
 
 import numpy as np
 from mosaic_shared.problems.structural_mesh import (

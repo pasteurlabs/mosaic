@@ -1,0 +1,37 @@
+name: "TopOpt.jl"
+backend: julia
+family: fem
+scheme: "FEM HEX8 linear elasticity (SIMP, analytical adjoint)"
+discretization: FE
+numerics: "Direct (CHOLMOD)"
+ad_strategy: adjoint
+differentiable: true
+gradient_method: >
+  Zygote rule that TopOpt.jl ships for its `ComplianceFun`. Each VJP re-runs the
+  forward solve at the requested density, and the rule computes the gradient from
+  the displacement with the closed-form SIMP sensitivity, so it takes one linear
+  solve and no adjoint solve. The TopOpt.jl problem and solver are reused across
+  calls that differ only in the density.
+uses_gpu: false
+internal_dtype: float64
+doc_url: "https://github.com/JuliaTopOpt/TopOpt.jl"
+# What it took to run TopOpt.jl here, beyond loading the setup as an INP
+# problem. Format: mosaic/benchmarks/core/interventions.py.
+abstraction: framework
+interventions: []
+deviations:
+  - id: nodal-load
+    title: Applies the cantilever load as nodal forces
+    setups: [structural]
+    what: >
+      The harness gives TopOpt.jl the cantilever load as nodal forces
+      (CLOAD) instead of a traction: the shares that integrating the
+      traction over the bilinear face elements gives each node.
+    consequences: [cannot-express]
+    effect: >
+      None: on the uniform mesh the nodal forces equal the integrated
+      traction.
+    evidence: >
+      TopOpt.jl 0.14.0's INP reader takes surface loads only as a normal
+      pressure (DLOAD P), and the cantilever load is tangential;
+      _traction_solvers in mosaic/benchmarks/problems/structural_mesh/physics.py.

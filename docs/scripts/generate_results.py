@@ -1253,7 +1253,7 @@ _NO_RESULTS = (
 def _solver_meta() -> dict[str, dict[str, dict]]:
     """``{problem: {solver_name: {display, anchor, gpu}}}`` from the problem configs.
 
-    ``display`` is the card name from each container's tesseract_config.yaml
+    ``display`` is the card name from each container's mosaic.yaml
     (falling back to the SolverSpec name) and ``anchor`` is the solver's id on
     the Solver Reference page (``<tesseract dir>-<solver dir>``).
     """
@@ -1268,12 +1268,10 @@ def _solver_meta() -> dict[str, dict[str, dict]]:
         tdir = cfg.tesseract_dir
         for spec in cfg.solvers:
             display = spec.name
-            cfg_path = Path(tdir) / spec.dir / "tesseract_config.yaml"
+            meta_path = Path(tdir) / spec.dir / "mosaic.yaml"
             try:
-                meta = yaml.safe_load(cfg_path.read_text()) or {}
-                display = ((meta.get("metadata") or {}).get("mosaic") or {}).get(
-                    "name"
-                ) or display
+                meta = yaml.safe_load(meta_path.read_text()) or {}
+                display = meta.get("name") or display
             except Exception:  # noqa: S110 — keep the SolverSpec name
                 pass
             out.setdefault(problem, {})[spec.name] = {

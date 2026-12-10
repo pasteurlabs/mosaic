@@ -1,4 +1,4 @@
-name: topopt_jl_structural_grid
+name: topopt_jl_structural_mesh
 version: "0.1.0"
 description: >
   TopOpt.jl HEX8 FEM linear-elasticity solver with SIMP penalisation, Julia + Ferrite.jl
@@ -9,6 +9,7 @@ build_config:
   # Julia 1.12, which ships OpenSSL 3.5; bookworm's Python has 3.0, trixie's 3.5.
   base_image: "debian:trixie-slim"
   package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
     - ["./solver.jl", "/tesseract/solver.jl"]
   custom_build_steps:
     - "RUN apt-get update -qq && apt-get install -y -q --no-install-recommends wget ca-certificates libpython3.13 gcc g++ && rm -rf /var/lib/apt/lists/*"
@@ -48,37 +49,3 @@ env:
   # precompiled package images must not target the build machine's CPU.
   JULIA_CPU_TARGET: "generic"
   JULIA_EXECUTABLE: "/usr/local/bin/julia"
-
-metadata:
-  mosaic:
-    name: "TopOpt.jl"
-    backend: julia
-    family: fem
-    scheme: "FEM HEX8 linear elasticity (SIMP, analytical adjoint)"
-    discretization: FE
-    numerics: "Direct (CHOLMOD)"
-    ad_strategy: adjoint
-    differentiable: true
-    uses_gpu: false
-    internal_dtype: float64
-    doc_url: "https://github.com/JuliaTopOpt/TopOpt.jl"
-    # What it took to run TopOpt.jl here, beyond loading the setup as an INP
-    # problem. Format: mosaic/benchmarks/core/interventions.py.
-    abstraction: framework
-    interventions: []
-    deviations:
-      - id: nodal-load
-        title: Applies the cantilever load as nodal forces
-        setups: [structural]
-        what: >
-          The harness gives TopOpt.jl the cantilever load as nodal forces
-          (CLOAD) instead of a traction: the shares that integrating the
-          traction over the bilinear face elements gives each node.
-        consequences: [cannot-express]
-        effect: >
-          None: on the uniform mesh the nodal forces equal the integrated
-          traction.
-        evidence: >
-          TopOpt.jl 0.14.0's INP reader takes surface loads only as a normal
-          pressure (DLOAD P), and the cantilever load is tangential;
-          _traction_solvers in mosaic/benchmarks/problems/structural_mesh/physics.py.
