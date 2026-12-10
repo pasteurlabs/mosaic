@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import textwrap
 
 import pytest
 
@@ -82,23 +83,33 @@ def test_run_help_exposes_continue_flag():
 _HEAVY_MODULES = ("jax", "pandas", "altair", "scipy", "optax", "tesseract_core")
 
 
-def test_cli_startup_does_not_import_heavy_modules():
-    """Importing the CLI must not import JAX, pandas, altair and friends."""
-    code = (
-        "import sys, mosaic.benchmarks.cli; "
-        f"print(' '.join(m for m in {_HEAVY_MODULES!r} if m in sys.modules))"
+def test_cli_help_does_not_import_heavy_modules():
+    """``mosaic --help`` must not import JAX, pandas, altair and friends."""
+    code = textwrap.dedent(
+        f"""
+        import sys
+        from mosaic.benchmarks.cli import app
+
+        try:
+            app(["--help"], prog_name="mosaic")
+        except SystemExit:
+            pass
+        loaded = [m for m in {_HEAVY_MODULES!r} if m in sys.modules]
+        print("heavy modules:", *loaded)
+        """
     )
     result = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,
         text=True,
         timeout=60,
+        env=_NO_COLOR_ENV,
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "", (
-        f"imported at CLI startup: {result.stdout.strip()}"
-    )
+    assert "Usage:" in result.stdout
+    loaded = result.stdout.rsplit("heavy modules:", 1)[1].split()
+    assert not loaded, f"imported by mosaic --help: {loaded}"
 
 
 def test_lazy_exports_still_resolve():
