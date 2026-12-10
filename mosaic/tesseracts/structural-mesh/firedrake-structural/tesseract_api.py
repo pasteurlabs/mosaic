@@ -297,9 +297,9 @@ def _extract_neumann(bc: Any) -> tuple[np.ndarray, np.ndarray]:
 
 # `_SETUP_CACHE` holds one replayable `ReducedFunctional` for the most recent
 # (mesh, BC, material), i.e. every input except rho. Recording it pays for the
-# gmsh mesh round-trip, function spaces, forms and one annotated solve. Later
-# calls replay it at a new rho, which also reuses pyadjoint's forward and
-# adjoint solvers and the MUMPS symbolic factorization.
+# gmsh mesh round-trip, function spaces, forms and one annotated solve at the
+# requested rho. Later calls replay it at a new rho, which also reuses
+# pyadjoint's forward and adjoint solvers and the MUMPS symbolic factorization.
 #
 # The VJP replays the tape at its own rho instead of reusing the forward
 # solution of a preceding `apply`. Every other solver's VJP endpoint also
@@ -347,6 +347,7 @@ def _volume_measure(pts: np.ndarray, cells: np.ndarray):
 
 
 def _build_reduced_functional(
+    rho_values: np.ndarray,
     pts: np.ndarray,
     cells: np.ndarray,
     dirichlet_mask_vals: np.ndarray,
@@ -357,7 +358,7 @@ def _build_reduced_functional(
     nu: float,
     xmin: float,
     penal: float,
-) -> dict[str, Any]:
+) -> tuple[float, dict[str, Any]]:
     """Record 3-D linear elasticity with SIMP on a fresh tape.
 
     Solves:
@@ -371,10 +372,11 @@ def _build_reduced_functional(
     Compliance objective:
         C = ∫_Γ_N f · u dΓ  (= F^T U for linear elasticity)
 
-    The tape is recorded at an arbitrary uniform density; callers evaluate it
-    at the real rho with ``Jhat(rho)``.
+    The tape is recorded at ``rho_values``; callers evaluate it at a new rho
+    with ``Jhat(rho)``.
 
     Args:
+        rho_values: Density per cell in input cell order, shape (n_cells,).
         pts: Mesh node coordinates, shape (n_nodes, 3).
         cells: Hex cell connectivity, shape (n_cells, 8).
         dirichlet_mask_vals: Per-node Dirichlet group index, shape (n_nodes,).
@@ -387,9 +389,10 @@ def _build_reduced_functional(
         penal: SIMP penalisation exponent.
 
     Returns:
-        Dict with the compliance ``ReducedFunctional`` ("Jhat"), the DG0
-        density space ("rho_space") and the Firedrake → input cell permutation
-        ("fd_to_input_cells").
+        Tuple (J_val, entry) where J_val is the compliance at ``rho_values``
+        and entry is a dict with the compliance ``ReducedFunctional``
+        ("Jhat"), the DG0 density space ("rho_space") and the Firedrake →
+        input cell permutation ("fd_to_input_cells").
     """
     # ---- Mesh with boundary tags -----------------------------------------
     mesh, neumann_offset = _build_firedrake_mesh(
@@ -408,7 +411,7 @@ def _build_reduced_functional(
 
     # ---- Density field ---------------------------------------------------
     rho_fn = Function(DG0, name="rho")
-    rho_fn.dat.data[:] = 0.5
+    rho_fn.dat.data[:] = np.clip(rho_values[fd_to_input_cells], 0.0, 1.0)
 
     # ---- SIMP stiffness --------------------------------------------------
     E_min_val = Constant(xmin * E_max)
@@ -473,7 +476,7 @@ def _build_reduced_functional(
     J = assemble(J_form)
     pause_annotation()
 
-    return {
+    return float(J), {
         "Jhat": ReducedFunctional(J, Control(rho_fn), tape=tape),
         "rho_space": DG0,
         "fd_to_input_cells": fd_to_input_cells,
@@ -512,13 +515,15 @@ def _replay_elasticity(
     key = _setup_cache_key(*args, params=params)
     if key not in _SETUP_CACHE:
         _SETUP_CACHE.clear()
-        _SETUP_CACHE[key] = _build_reduced_functional(*args, *params)
+        J_val, entry = _build_reduced_functional(rho_values, *args, *params)
+        _SETUP_CACHE[key] = entry
         if not _ADJOINT_KERNELS_COMPILED:
-            Jhat = _SETUP_CACHE[key]["Jhat"]
+            Jhat = entry["Jhat"]
             for _ in range(2):
                 Jhat(Jhat.controls[0].control)
                 Jhat.derivative()
             _ADJOINT_KERNELS_COMPILED = True
+        return J_val, entry
     entry = _SETUP_CACHE[key]
 
     rho_fn = Function(entry["rho_space"])
