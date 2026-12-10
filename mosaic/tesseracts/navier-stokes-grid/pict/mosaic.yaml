@@ -6,6 +6,10 @@ discretization: FV
 numerics: "PISO, BDF1"
 ad_strategy: autodiff
 differentiable: true
+gradient_method: >
+  PyTorch autograd through PICT's differentiable PISO time loop (PISOtorch_diff),
+  which differentiates each linear solve with a solve of the transposed system. Each
+  VJP builds the domain anew and re-runs the forward simulation.
 uses_gpu: true
 internal_dtype: float32
 doc_url: "https://github.com/tum-pbs/PICT"

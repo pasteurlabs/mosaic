@@ -6,6 +6,12 @@ discretization: FE
 numerics: "Direct (CHOLMOD)"
 ad_strategy: adjoint
 differentiable: true
+gradient_method: >
+  Zygote rule that TopOpt.jl ships for its `ComplianceFun`. Each VJP re-runs the
+  forward solve at the requested density, and the rule computes the gradient from
+  the displacement with the closed-form SIMP sensitivity, so it takes one linear
+  solve and no adjoint solve. The TopOpt.jl problem and solver are reused across
+  calls that differ only in the density.
 uses_gpu: false
 internal_dtype: float64
 doc_url: "https://github.com/JuliaTopOpt/TopOpt.jl"
