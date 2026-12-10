@@ -6,6 +6,11 @@ discretization: FV
 numerics: "Projection, RK4"
 ad_strategy: autodiff
 differentiable: true
+gradient_method: >
+  Reverse-mode AD with Zygote through the RK4 time loop, using the differentiation
+  rules that IncompressibleNavierStokes.jl ships for its operators. Each VJP re-runs
+  the forward simulation, and the INS.jl setup and pressure solver are reused across
+  calls on the same grid.
 uses_gpu: true
 internal_dtype: float32
 doc_url: "https://agdestein.github.io/IncompressibleNavierStokes.jl/dev/"

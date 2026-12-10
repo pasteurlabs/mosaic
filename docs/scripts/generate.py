@@ -343,6 +343,7 @@ def load_solver(path: Path) -> dict | None:
         "ad_strategy": yaml_mosaic.get(
             "ad_strategy", spec["ad_strategy"] if spec else None
         ),
+        "gradient_method": (yaml_mosaic.get("gradient_method") or "").strip(),
         "doc_url": yaml_mosaic.get("doc_url") or (spec["doc_url"] if spec else ""),
         "discretization": yaml_mosaic.get("discretization", ""),
         "numerics": yaml_mosaic.get("numerics", ""),
@@ -487,6 +488,7 @@ def render_facts(solver: dict) -> list[str]:
         ("Method", solver["numerics"]),
         ("Backend", solver["backend_lang"]),
         ("AD strategy", _ad_strategy(solver)),
+        ("Gradient", solver["gradient_method"]),
         ("GPU", "yes" if solver["uses_gpu"] is True else "no"),
         ("Upstream documentation", views.linkify(solver["doc_url"])),
         ("Source", f"[`{solver['path']}`]({_REPO_URL}/tree/main/{solver['path']})"),
