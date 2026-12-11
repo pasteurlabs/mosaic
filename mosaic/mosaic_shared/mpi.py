@@ -184,12 +184,16 @@ class _Pool:
         conn = getattr(self, "_conn", None)
         if conn is not None:
             conn.close()
+        errors = [p.read_text() for p in sorted(Path(self._dir).glob("error-*"))]
         shutil.rmtree(self._dir, ignore_errors=True)
         tail = "".join(self._output).rstrip()
-        return (
-            f"The MPI pool of {self.processes} processes exited with code {code}."
-            + (f" Its last output:\n{tail}" if tail else "")
-        )
+        lines = [
+            f"The MPI pool of {self.processes} processes exited with code {code}.",
+            *errors,
+        ]
+        if tail:
+            lines.append(f"Its last output:\n{tail}")
+        return "\n".join(lines)
 
     def call(self, fn: Callable, args: tuple) -> Any:
         """Run ``fn(*args)`` on every rank and return rank 0's result."""
@@ -310,8 +314,15 @@ def _serve_calls() -> None:
             traceback.print_exc()
             sys.stdout.flush()
             sys.stderr.flush()
+            error = (
+                f"{type(exc).__name__} on MPI rank {comm.rank} of {comm.size}: {exc}"
+            )
+            # mpirun can drop a rank's last output when it aborts, so the
+            # server also reads the error from a file.
+            with contextlib.suppress(OSError):
+                socket_path = Path(os.environ[_SOCKET_ENV])
+                socket_path.with_name(f"error-{comm.rank}").write_text(error)
             if comm.rank == 0:
-                error = f"{type(exc).__name__} on MPI rank 0 of {comm.size}: {exc}"
                 with contextlib.suppress(OSError):
                     conn.send(("error", error))
             comm.Abort(1)

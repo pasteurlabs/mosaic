@@ -138,7 +138,7 @@ def test_error_on_rank_0_is_raised_and_the_next_call_works(functions):
 
 
 @needs_mpi
-def test_error_on_another_rank_reports_its_output(functions):
+def test_error_on_another_rank_is_reported(functions):
     with pytest.raises(RuntimeError, match="failed on purpose on rank 1"):
         mpi.run(functions.fail_on, 1, processes=2)
     assert mpi._pool is None
