@@ -1,0 +1,56 @@
+name: "PhiFlow"
+backend: jax
+family: projection
+scheme: "semi-Lagrangian + projection"
+discretization: FD
+numerics: "Semi-Lagrangian, explicit diffusion (four substeps)"
+ad_strategy: hybrid
+differentiable: true
+uses_gpu: true
+internal_dtype: float64
+doc_url: "https://tum-pbs.github.io/PhiFlow/"
+# What it took to run PhiFlow here, beyond expressing the setup with
+# PhiFlow's fields and solvers. Format: mosaic/benchmarks/core/interventions.py.
+abstraction: framework
+interventions:
+  - id: float64-simulation
+    title: Runs the simulation in float64
+    level: L0
+    necessity: unknown
+    what: >
+      Enables jax_enable_x64 and phiml's 64-bit global precision, and runs
+      every step in float64. The public state stays float32.
+    why:
+      buoyancy:
+        consequences: [inaccurate-forward]
+        symptom: >
+          Per the code comment, the float32 pressure CG can lose
+          convergence on refined closed-wall rollouts on the GPU. Not
+          measured separately.
+        evidence: Comment at the top of tesseract_api.py.
+    provenance: mosaic-team
+  - id: explicit-cg-solve
+    title: Runs the pressure solve with explicit CG tolerances
+    level: L0
+    necessity: unknown
+    what: >
+      Passes math.Solve("CG", 1e-6, 1e-7, max_iterations=1000) to
+      fluid.make_incompressible instead of its default Solve().
+    why:
+      buoyancy:
+        consequences: []
+        symptom: No reason is recorded.
+    provenance: mosaic-team
+  - id: xla-gpu-flags
+    title: Disables XLA GPU autotuning and cuBLASLt
+    level: L0
+    necessity: unknown
+    what: >
+      Sets XLA_FLAGS to --xla_gpu_autotune_level=0
+      --xla_gpu_enable_cublaslt=false in the image environment.
+    why:
+      buoyancy:
+        consequences: []
+        symptom: No reason is recorded.
+    provenance: mosaic-team
+deviations: []

@@ -37,7 +37,7 @@ Comparisons of solvers rarely report what it took to make each one run a problem
 
 ## Setups {#setups}
 
-Results are reported per setup, meaning one problem statement with its own experiments and checks. A solver that handles one setup need not handle another, so Mosaic never averages across setups. Each card links to the setup's results page, and its chips link to the solvers that run it. The badge names the physics, as in the paper: heat transfer (H), structural mechanics (S), and incompressible flow in 2D (F2) and 3D (F3).
+Results are reported per setup, meaning one problem statement with its own experiments and checks. A solver that handles one setup need not handle another, so Mosaic never averages across setups. Each card links to the setup's results page, and its chips link to the solvers that run it. The badge names the physics, as in the paper: heat transfer (H), structural mechanics (S), and incompressible flow in 2D (F2, including the buoyancy-driven plumes) and 3D (F3).
 
 ::: {.domain-grid}
 ::: {.domain-card}
@@ -141,6 +141,20 @@ Invert for the conductivity field of a slab from its temperature, with one condu
 :::
 :::
 :::
+
+::: {.domain-card}
+::: {.domain-card-body}
+[[F2]{.domain-id .d-F2} [Warm plumes in a closed box](results/buoyancy.qmd)]{.domain-card-title}
+
+Two warm plumes rise and interact in a closed box, coupling the flow to a transported scalar. Train a neural velocity corrector through recurrent solver steps, and compare held-out rollouts against the uncorrected coarse solver.
+
+[Problem `buoyancy-grid`, suites forward, gradient, cost, optimization]{.domain-meta}
+
+::: {.backend-chips}
+[INS.jl](solvers.qmd#buoyancy-grid-ins-jl) [JAX-CFD](solvers.qmd#buoyancy-grid-jax-cfd) [Oceananigans](solvers.qmd#buoyancy-grid-oceananigans) [OpenFOAM](solvers.qmd#buoyancy-grid-openfoam) [PhiFlow](solvers.qmd#buoyancy-grid-phiflow) [WaterLily](solvers.qmd#buoyancy-grid-waterlily)
+:::
+:::
+:::
 :::
 
 ## Terminology {#terminology}
@@ -148,13 +162,13 @@ Invert for the conductivity field of a slab from its temperature, with one condu
 The results and the rest of these docs use five terms with a fixed meaning.
 
 Domain
-: A family of solvers that share one canonical schema and one directory under `mosaic/tesseracts/`. There are three: `navier-stokes-grid`, `structural-mesh` and `thermal-mesh`.
+: A family of solvers that share one canonical schema and one directory under `mosaic/tesseracts/`. There are four: `navier-stokes-grid`, `buoyancy-grid`, `structural-mesh` and `thermal-mesh`.
 
 Problem
-: The benchmark package selected with `mosaic run -p`, which registers experiments and their settings. There are four: `ns-grid`, `ns-3d-grid`, `structural-mesh` and `thermal-mesh`. Both Navier–Stokes problems use the `navier-stokes-grid` domain. You only need this term to run the benchmark or contribute to it.
+: The benchmark package selected with `mosaic run -p`, which registers experiments and their settings. There are five: `ns-grid`, `ns-3d-grid`, `buoyancy-grid`, `structural-mesh` and `thermal-mesh`. Both Navier–Stokes problems use the `navier-stokes-grid` domain. You only need this term to run the benchmark or contribute to it.
 
 Setup
-: A problem statement that results are reported for, such as channel flow past a cylinder. There are six, shown [above](#setups). A problem can have several setups, and every experiment belongs to exactly one. Checks, effort and deviations are reported per setup.
+: A problem statement that results are reported for, such as channel flow past a cylinder. There are seven, shown [above](#setups). A problem can have several setups, and every experiment belongs to exactly one. Checks, effort and deviations are reported per setup.
 
 Solver
 : One Tesseract under a domain directory, wrapping one library. A solver can serve several problems and setups. The `navier-stokes-grid` solvers serve both Navier–Stokes problems.

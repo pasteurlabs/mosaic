@@ -68,7 +68,7 @@ Four options narrow a run, and they combine freely:
 
 | Option | Selects |
 |:-------|:--------|
-| `-p`, `--problems` | Comma-separated problems: `ns-grid`, `ns-3d-grid`, `structural-mesh`, `thermal-mesh`, or `all` (default) |
+| `-p`, `--problems` | Comma-separated problems: `ns-grid`, `ns-3d-grid`, `buoyancy-grid`, `structural-mesh`, `thermal-mesh`, or `all` (default) |
 | `--suites` | Comma-separated suites: `forward`, `cost`, `gradient`, `optimization`, `ics`, or `all` (default) |
 | `-e`, `--experiments` | One suite (`gradient`), one experiment (`gradient/fd_check`), or one initial condition of an experiment (`forward/agreement/tgv`) |
 | `-s`, `--solvers` | Solvers by display name, as a flat list or a per-problem map (see below) |

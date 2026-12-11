@@ -1,0 +1,31 @@
+name: "INS.jl"
+backend: julia
+family: projection
+scheme: "FV + pressure projection"
+discretization: FV
+numerics: "Centered advection, RK4"
+ad_strategy: autodiff
+differentiable: true
+uses_gpu: false
+internal_dtype: float64
+doc_url: "https://agdestein.github.io/IncompressibleNavierStokes.jl/dev/"
+# What it took to run INS.jl here, beyond expressing the setup through
+# its API. Format: mosaic/benchmarks/core/interventions.py.
+abstraction: framework
+interventions:
+  - id: float64-transform-pressure
+    title: Runs the transform pressure solver in Float64
+    level: L0
+    necessity: unknown
+    what: >
+      Builds the setup, the psolver_transform pressure solver and the RK4
+      method in Float64. The public state stays Float32.
+    why:
+      buoyancy:
+        consequences: [inaccurate-forward]
+        symptom: >
+          Per the code comment, the transform pressure solver loses
+          accuracy in Float32, as INS.jl documents. Not measured here.
+        evidence: Comment in get_setup in solver.jl.
+    provenance: mosaic-team
+deviations: []

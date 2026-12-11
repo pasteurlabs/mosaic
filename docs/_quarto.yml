@@ -65,6 +65,8 @@ website:
             file: results/structural.qmd
           - text: "<span class='domain-id d-H'>H</span>Steady conduction in a slab"
             file: results/heat.qmd
+          - text: "<span class='domain-id d-F2'>F2</span>Warm plumes in a closed box"
+            file: results/buoyancy.qmd
     right:
       - text: Paper
         href: paper/index.html

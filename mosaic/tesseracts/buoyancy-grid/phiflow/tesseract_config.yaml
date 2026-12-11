@@ -1,0 +1,14 @@
+name: phiflow_buoyancy_grid
+version: "0.1.0"
+description: >
+  Two-dimensional Boussinesq flow with coupled scalar transport, no-slip closed
+  walls, semi-Lagrangian advection, explicit diffusion (four substeps), and pressure projection.
+build_config:
+  base_image: "nvidia/cuda:12.6.3-runtime-ubuntu24.04"
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
+env:
+  JAX_ENABLE_X64: "true"
+  XLA_PYTHON_CLIENT_PREALLOCATE: "false"
+  XLA_PYTHON_CLIENT_MEM_FRACTION: "0.95"
+  XLA_FLAGS: "--xla_gpu_autotune_level=0 --xla_gpu_enable_cublaslt=false"

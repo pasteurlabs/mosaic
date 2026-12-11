@@ -79,6 +79,7 @@ PROBLEM_LABELS = {
     "ns-3d-grid": "Navier\u2013Stokes (3D)",
     "structural-mesh": "Structural mechanics",
     "thermal-mesh": "Heat transfer",
+    "buoyancy-grid": "Buoyancy flow (2D)",
 }
 
 # Schematic of each setup, drawn by docs/scripts/make_domain_figures.py. Path
@@ -125,6 +126,10 @@ SETUP_TAGLINES = {
     "heat": (
         "Invert for the conductivity field of a slab from its temperature, "
         "differentiating through a steady heat-conduction solve."
+    ),
+    "buoyancy": (
+        "Train a neural velocity corrector through a coupled buoyancy-flow solver, "
+        "then compare held-out rollouts against the uncorrected coarse baseline."
     ),
 }
 
@@ -845,7 +850,8 @@ def _img_src(problem: str, suite: str, experiment: str, png: Path) -> str:
 
 
 def _img_tag(problem: str, suite: str, experiment: str, png: Path) -> str:
-    return f"![]({_img_src(problem, suite, experiment, png)}){{.lightbox}}"
+    image = png.with_suffix(".gif") if png.with_suffix(".gif").exists() else png
+    return f"![]({_img_src(problem, suite, experiment, image)}){{.lightbox}}"
 
 
 def _chart_block(problem: str, suite: str, experiment: str, png: Path) -> str | None:
@@ -856,7 +862,7 @@ def _chart_block(problem: str, suite: str, experiment: str, png: Path) -> str | 
     lazily (docs/assets/charts.html) and keeps the PNG as the fallback when there is
     no JS or the chart fails to load.
     """
-    if not png.with_suffix(".vl.json").exists():
+    if png.with_suffix(".gif").exists() or not png.with_suffix(".vl.json").exists():
         return None
     src = _img_src(problem, suite, experiment, png)
     spec = src.removesuffix(".png") + ".vl.json"

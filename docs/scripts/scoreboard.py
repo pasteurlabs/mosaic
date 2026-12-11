@@ -66,12 +66,19 @@ SUITE_LABELS = {
     "optimization": "Optimization",
 }
 
-PROBLEM_ORDER = ["thermal-mesh", "structural-mesh", "ns-grid", "ns-3d-grid"]
+PROBLEM_ORDER = [
+    "thermal-mesh",
+    "structural-mesh",
+    "ns-grid",
+    "ns-3d-grid",
+    "buoyancy-grid",
+]
 PROBLEM_IDS = {
     "thermal-mesh": "H",
     "structural-mesh": "S",
     "ns-grid": "F2",
     "ns-3d-grid": "F3",
+    "buoyancy-grid": "F2",
 }
 
 # How each setup is shown, in display order. Which experiments belong to a
@@ -182,6 +189,23 @@ SETUPS = [
             ],
             "gradient": ["gradient/fd_check"],
             "optimization": ["optimization/recovery"],
+        },
+    },
+    {
+        "key": "buoyancy",
+        "short": "plumes",
+        "problem": "buoyancy-grid",
+        "label": "Buoyancy flow (2D)",
+        "task": "neural corrector training",
+        "gates": {
+            "forward": [
+                "forward/agreement",
+                "forward/diffusion",
+                "forward/refinement",
+                "forward/physical_laws",
+            ],
+            "gradient": ["gradient/fd_check"],
+            "optimization": ["optimization/solver_in_loop"],
         },
     },
 ]

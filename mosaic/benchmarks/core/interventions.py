@@ -124,6 +124,7 @@ SETUPS: dict[str, Setup] = {
         Setup("ns-3d", "ns-3d-grid", "Triply periodic box"),
         Setup("structural", "structural-mesh", "Linear-elastic cantilever"),
         Setup("heat", "thermal-mesh", "Steady conduction in a slab"),
+        Setup("buoyancy", "buoyancy-grid", "Warm plumes in a closed box"),
     )
 }
 
@@ -137,6 +138,7 @@ DOMAIN_SETUPS: dict[str, tuple[str, ...]] = {
     ),
     "structural-mesh": ("structural",),
     "thermal-mesh": ("heat",),
+    "buoyancy-grid": ("buoyancy",),
 }
 
 

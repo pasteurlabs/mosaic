@@ -119,12 +119,13 @@ mosaic/
   benchmarks/             # evaluation harness (Python package: mosaic.benchmarks)
     cli/                  # command-line interface, one module per subcommand
     core/                 # runner, config, hardware detection, solver discovery, intervention records
-    problems/             # one package per problem (ns-grid, ns-3d-grid, structural-mesh, thermal-mesh)
+    problems/             # one package per problem (ns-grid, ns-3d-grid, buoyancy-grid, structural-mesh, thermal-mesh)
       shared/             # suite kernels shared across problems (forward, gradient, cost, optimization, ics)
         plots/            # plotting infrastructure
   mosaic_shared/          # canonical schemas and shared types, copied into every solver directory
   templates/              # templates for scaffolding new domains
   tesseracts/             # solvers, one Tesseract per directory
+    buoyancy-grid/        # buoyancy-driven flow with a transported scalar, 2D
     navier-stokes-grid/   # incompressible flow on grids, 2D and 3D
     structural-mesh/      # linear elasticity on hexahedral meshes
     thermal-mesh/         # steady heat conduction on hexahedral meshes

@@ -1,0 +1,16 @@
+name: "OpenFOAM"
+backend: cpp
+family: projection
+scheme: "Boussinesq PIMPLE"
+discretization: FV
+numerics: "Euler, centered momentum, limited linear scalar, PIMPLE"
+ad_strategy: null
+differentiable: false
+uses_gpu: false
+internal_dtype: float64
+doc_url: "https://www.openfoam.com/documentation/guides/latest/doc/guide-applications-solvers-heat-transfer-buoyantBoussinesqPimpleFoam.html"
+# What it took to run OpenFOAM here, beyond writing the case for
+# buoyantBoussinesqPimpleFoam. Format: mosaic/benchmarks/core/interventions.py.
+abstraction: application
+interventions: []
+deviations: []
