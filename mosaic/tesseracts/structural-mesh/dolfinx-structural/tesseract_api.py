@@ -11,6 +11,10 @@ dolfinx-adjoint overloads ``Function``, ``LinearProblem`` and
 ``assemble_scalar`` to record a pyadjoint tape. The forward and adjoint linear
 solvers are built once per ``LinearProblem`` and reused by every replay of
 the tape, and the adjoint solve takes its own PETSc options.
+
+Problems with enough degrees of freedom run on several MPI processes (see
+``_DOFS_PER_PROCESS``) through ``mosaic_shared.mpi``. Every function except
+the endpoints and ``_unpack`` runs on every process.
 """
 
 import hashlib
@@ -24,6 +28,7 @@ import dolfinx_adjoint
 import numpy as np
 import pyadjoint
 import ufl
+from mosaic_shared import mpi
 from mosaic_shared.problems.structural_mesh import (
     InputSchema as _CanonicalInputSchema,
 )
@@ -439,6 +444,27 @@ def _gradient_from_state(state: dict[str, Any]) -> np.ndarray:
     return dJ_input
 
 
+def _compliance(rho_values: np.ndarray, *args: Any) -> float:
+    """Compliance at this rho."""
+    return float(_solve_forward(rho_values, *args)["J"])
+
+
+def _compliance_gradient(rho_values: np.ndarray, *args: Any) -> np.ndarray:
+    """dC/drho at this rho, in input cell order."""
+    return _gradient_from_state(_solve_forward(rho_values, *args))
+
+
+# Fewest degrees of freedom per MPI process (record: mpi-processes). Smaller
+# problems run in one process, in the server.
+_DOFS_PER_PROCESS = 10_000
+
+
+def _processes(args: tuple[Any, ...]) -> int:
+    """MPI processes for the mesh in ``args`` (as returned by `_unpack`)."""
+    pts = args[0]
+    return mpi.process_count(3 * len(pts), _DOFS_PER_PROCESS)
+
+
 def _unpack(inputs: InputSchema) -> tuple[np.ndarray, tuple[Any, ...]]:
     """Active slices of the padded inputs, in the order the helpers take them."""
     hm = inputs.hex_mesh
@@ -485,8 +511,8 @@ def _unpack(inputs: InputSchema) -> tuple[np.ndarray, tuple[Any, ...]]:
 def apply(inputs: InputSchema) -> OutputSchema:
     """Forward pass: solve linear elasticity and return the compliance."""
     rho_values, args = _unpack(inputs)
-    state = _solve_forward(rho_values, *args)
-    return OutputSchema(compliance=np.float32(float(state["J"])))
+    J = mpi.run(_compliance, rho_values, *args, processes=_processes(args))
+    return OutputSchema(compliance=np.float32(J))
 
 
 def vector_jacobian_product(
@@ -512,9 +538,9 @@ def vector_jacobian_product(
         return {"rho": grad_rho}
 
     rho_values, args = _unpack(inputs)
-    state = _solve_forward(rho_values, *args)
+    dJ = mpi.run(_compliance_gradient, rho_values, *args, processes=_processes(args))
     n = inputs.hex_mesh.n_faces
-    grad_rho[:n] = (cot_c * _gradient_from_state(state)).astype(np.float32)
+    grad_rho[:n] = (cot_c * dJ).astype(np.float32)
     return {"rho": grad_rho}
 
 
