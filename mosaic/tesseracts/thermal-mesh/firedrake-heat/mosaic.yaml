@@ -11,7 +11,10 @@ gradient_method: >
   forward solve at the requested density and source, then solves one adjoint system
   for each output with a nonzero cotangent, all with MUMPS. The tape, the forward
   and adjoint solvers and the MUMPS symbolic factorization are reused across calls
-  that differ only in density and source.
+  that differ only in density and source. With the thermal-transient time loop, each
+  gradient call records a fresh tape and differentiates the cotangent-weighted sum of
+  both outputs in one adjoint sweep; with adjoint_checkpoints the tape keeps that many
+  snapshots and recomputes the rest (Revolve).
 uses_gpu: false
 internal_dtype: float64
 doc_url: "https://www.firedrakeproject.org/"

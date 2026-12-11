@@ -45,7 +45,13 @@ from ...schema_types import HexMesh, MeshBC, MeshDirichletBC, MeshNeumannBC
 
 
 class TransientSettings(BaseModel):
-    """Backward Euler time loop of thermal-transient."""
+    """Backward Euler time loop of thermal-transient.
+
+    The solver takes ``steps`` steps of ``dT/dt = div(k(rho) grad T) + source`` (unit heat
+    capacity) with a consistent, not lumped, mass matrix and the thermal-mesh boundary
+    conditions, and reports its outputs at the final temperature. The thermal-transient
+    references are exact for this scheme.
+    """
 
     initial_temperature: Array[(None,), Float32] = Field(
         description=(

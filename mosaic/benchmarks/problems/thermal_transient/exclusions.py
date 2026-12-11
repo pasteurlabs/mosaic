@@ -6,9 +6,9 @@
 Firedrake and FEniCS implement the time loop (``transient`` set in their thermal-mesh
 tesseracts); FEniCS's legacy dolfin-adjoint has no checkpointing, so it runs only the
 full-tape side of the horizon sweep and analytic check. The other thermal-mesh
-tesseracts reject ``transient`` in their input schema, so they are listed here as not implemented
-rather than left to fail; deal.II's gradient experiments are categorically out, as in
-thermal-mesh, since it has no AD path.
+tesseracts reject ``transient`` in their input schema, so they are listed here as not
+implemented rather than left to fail; deal.II's gradient experiments are categorically
+out, as in thermal-mesh, since it has no AD path.
 """
 
 from __future__ import annotations

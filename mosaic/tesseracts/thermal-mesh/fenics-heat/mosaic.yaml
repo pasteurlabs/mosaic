@@ -11,6 +11,9 @@ gradient_method: >
   forward solve at the requested density and source, then solves one adjoint system
   for each output with a nonzero cotangent, all with MUMPS. The tape and the
   compiled forms are reused across calls that differ only in density and source.
+  With the thermal-transient time loop, each gradient call records a fresh tape that
+  keeps every step (no checkpointing), then solves one adjoint sweep per output with
+  a nonzero cotangent.
 uses_gpu: false
 internal_dtype: float64
 doc_url: "https://fenicsproject.org/"

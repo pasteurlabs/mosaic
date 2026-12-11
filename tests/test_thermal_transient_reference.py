@@ -201,6 +201,8 @@ def test_harness_inputs_validate_against_the_solver_schema():
     problem = get_config("thermal-transient")
     phys = {"nz": 1, "Lx": 2.0, "Ly": 1.0, "rho_0": 0.5, "nx": 8, "steps": 5}
     ic = problem.make_ic["uniform"](**phys)
+    # Built as JAX-FEM only because it has no input_overrides, so the canonical
+    # schema fits; JAX-FEM's own schema rejects transient, the canonical one doesn't.
     inputs = problem.make_inputs("JAX-FEM", ic, **phys)
 
     apply_schema, _ = create_apply_schema(
@@ -223,4 +225,52 @@ def test_harness_inputs_validate_against_the_solver_schema():
         analytic=discrete_output,
         solver_name_for_inputs="JAX-FEM",
     )
-    assert np.isfinite(ref).all()
+    expected = discrete_output(
+        None, default_t_end(2.0, 0.5), nx=8, nz=1, Lx=2.0, rho_0=0.5, steps=5
+    )
+    assert float(ref) == pytest.approx(float(expected), rel=1e-6)
+
+
+def test_analytic_param_check_reads_the_transient_end_time(monkeypatch):
+    """The gradient kernel reads the end time from the nested block too."""
+    import jax.numpy as jnp
+
+    from mosaic.benchmarks.core.experiment import KernelContext
+    from mosaic.benchmarks.core.utils import end_time
+    from mosaic.benchmarks.problems import get_config
+    from mosaic.benchmarks.problems.shared import gradient
+
+    problem = get_config("thermal-transient")
+    phys = {"nz": 1, "Lx": 2.0, "Ly": 1.0, "rho_0": 0.5, "nx": 8, "steps": 5}
+    ic = problem.make_ic["uniform"](**phys)
+    monkeypatch.setattr(
+        gradient,
+        "apply_tesseract",
+        lambda _t, inputs: {"identification_error": jnp.sum(inputs["rho"])},
+    )
+    ctx = KernelContext(
+        name="JAX-FEM",
+        cfg=None,
+        ic=ic,
+        phys=phys,
+        sweep_key="steps",
+        sweep_value=5,
+        ic_key="rho",
+        output_key="identification_error",
+        make_inputs=problem.make_inputs,
+        domain_extent=2.0,
+        run={"wrt": "rho", "reference": discrete_dloss_drho_uniform},
+    )
+    metrics = gradient.analytic_param_check(None, ctx)["metrics"]
+    t_end = end_time(problem.make_inputs("JAX-FEM", ic, **phys))
+    expected = discrete_dloss_drho_uniform(
+        np.asarray(ic, dtype=np.float64),
+        t=t_end,
+        nx=8,
+        nz=1,
+        Lx=2.0,
+        rho_0=0.5,
+        steps=5,
+    )
+    assert metrics["valid"] is True
+    assert metrics["reference"] == pytest.approx(float(expected))
