@@ -116,6 +116,11 @@ jobs:
                 # the run — that's what benchmark:all is for. Maintainers apply
                 # this label deliberately, so non-solver mosaic/ changes are
                 # permitted, and any number of changed solvers is fine.
+                # A mosaic_shared change rewrites the vendored copy in every
+                # solver dir; --ignore-vendored keeps that from selecting them
+                # all. Only solvers that are run get built, so the build matrix
+                # narrows with it.
+                SOLVER_MATRIX=$(echo "$DIFF_FILES" | uv run python .github/scripts/detect-changed-solvers.py --ignore-vendored)
                 NUM_SOLVERS=$(echo "$SOLVER_MATRIX" | python3 -c "import json,sys; print(len(json.load(sys.stdin)))")
                 if [[ "$NUM_SOLVERS" -eq 0 ]]; then
                   # No solver Tesseract changed — nothing to do
