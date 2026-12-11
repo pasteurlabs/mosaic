@@ -89,6 +89,18 @@ OPENFOAM_NON_DIFFERENTIABLE_OPT = Exclusion(
     ExclusionCategory.CATEGORICAL,
     "OpenFOAM is a non-differentiable, forward-only solver",
 )
+OPENFOAM_AD_NO_OBSTACLE = Exclusion(
+    ExclusionCategory.CATEGORICAL,
+    "openfoam-ad wraps icoFoam on a fully cyclic mesh; obstacle and "
+    "inflow-profile cases would need the ESI channel case writers, which this "
+    "tesseract does not implement",
+)
+OPENFOAM_AD_TAPE_MEMORY = Exclusion(
+    ExclusionCategory.INFEASIBLE,
+    "the CoDiPack tape covers the whole time loop, costing about 45 MiB per step "
+    "at N=16 and reaching 14.5 GiB at 320 steps, so the cost sweeps are out of "
+    "reach; needs step-wise re-taping with checkpointing",
+)
 PICT_LATENCY_BOUND_SOLVES = Exclusion(
     ExclusionCategory.ANOMALY_EXPLAINED,
     "PICT's linear solves are bound by synchronisation, not by grid size. "
@@ -112,6 +124,7 @@ PICT_PISO_SPLITTING_FLOOR = Exclusion(
 _OBSTACLE_GATE = {
     "jax_cfd": JAX_CFD_NO_OBSTACLE,
     "exponax": EXPONAX_PERIODIC_ONLY,
+    "openfoam_ad": OPENFOAM_AD_NO_OBSTACLE,
 }
 
 
@@ -129,7 +142,10 @@ def register(problem: Problem) -> None:
     # Cost
     for key in ("cost/spatial_cost", "cost/temporal_cost", "cost/vjp_cost/by_N"):
         problem.exclude(key, {"pict": PICT_LATENCY_BOUND_SOLVES})
-    problem.exclude("cost/vjp_cost", {"openfoam": OPENFOAM_NO_VJP})
+    problem.exclude(
+        "cost/vjp_cost",
+        {"openfoam": OPENFOAM_NO_VJP, "openfoam_ad": OPENFOAM_AD_TAPE_MEMORY},
+    )
 
     # Gradient — suite-level, covers every gradient/* below
     problem.exclude("gradient", {"openfoam": OPENFOAM_NON_DIFFERENTIABLE_GRAD})
@@ -139,5 +155,11 @@ def register(problem: Problem) -> None:
     )
 
     # Optimization — suite-level + per-experiment obstacle gates
-    problem.exclude("optimization", {"openfoam": OPENFOAM_NON_DIFFERENTIABLE_OPT})
+    problem.exclude(
+        "optimization",
+        {
+            "openfoam": OPENFOAM_NON_DIFFERENTIABLE_OPT,
+            "openfoam_ad": OPENFOAM_AD_NO_OBSTACLE,
+        },
+    )
     problem.exclude("optimization/drag_opt", _OBSTACLE_GATE)
