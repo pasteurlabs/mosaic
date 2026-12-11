@@ -200,8 +200,8 @@ def test_optimizers_record_iters_to_plateau():
     assert diag["iters_to_plateau"] == _iters_to_plateau(losses) > 0
 
 
-def test_seconds_to_plateau_is_the_time_of_the_plateau_iteration():
-    assert _seconds_to_plateau([1.0, 1e-1, 1e-4, 1e-4], [0.5, 1.0, 1.5, 2.0]) == 1.5
+def test_seconds_to_plateau_counts_from_the_first_loss():
+    assert _seconds_to_plateau([1.0, 1e-1, 1e-4, 1e-4], [0.5, 1.0, 1.5, 2.0]) == 1.0
     assert _seconds_to_plateau([1.0], []) is None
 
 
@@ -217,4 +217,4 @@ def test_optimizers_record_the_time_of_each_loss(run):
     elapsed = diag["elapsed_s"]
     assert len(elapsed) == len(losses)
     assert np.all(np.diff(elapsed) >= 0)
-    assert diag["seconds_to_plateau"] == elapsed[diag["iters_to_plateau"]]
+    assert diag["seconds_to_plateau"] == elapsed[diag["iters_to_plateau"]] - elapsed[0]
