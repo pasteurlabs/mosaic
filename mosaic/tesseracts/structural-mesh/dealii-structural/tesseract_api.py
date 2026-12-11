@@ -22,6 +22,7 @@ import threading
 from pathlib import Path
 
 import numpy as np
+from mosaic_shared import mpi
 from mosaic_shared.problems.structural_mesh import (
     InputSchema as _CanonicalInputSchema,
 )
@@ -159,26 +160,46 @@ def _write_inputs(inputs: InputSchema, wd: Path) -> None:
         json.dump(payload, f)
 
 
-# One solver process (``--serve``) answers every request, so a call does not
-# pay for starting the binary and loading deal.II. Each request still builds
+# One set of solver processes (``--serve``) answers every request, so a call
+# does not pay for starting the binary and loading deal.II. It is restarted
+# when a call needs a different number of processes. Each request still builds
 # its own mesh and linear system from the files in its directory. The lock
 # keeps concurrent requests from interleaving on the pipe.
 _WORKER: subprocess.Popen | None = None
+_WORKER_PROCESSES = 0
 _WORKER_LOCK = threading.Lock()
 
+# Fewest degrees of freedom per MPI process (record: mpi-processes). Smaller
+# problems run in one process.
+_DOFS_PER_PROCESS = 10_000
 
-def _run_solver(wd: Path) -> None:
+
+def _processes(n_points: int) -> int:
+    """MPI processes for a mesh with ``n_points`` nodes."""
+    return mpi.process_count(3 * n_points, _DOFS_PER_PROCESS)
+
+
+def _run_solver(wd: Path, processes: int) -> None:
     """Send ``wd/input.json`` to the deal.II struct_solver worker and wait for it."""
-    global _WORKER
+    global _WORKER, _WORKER_PROCESSES
     with _WORKER_LOCK:
+        if _WORKER is not None and _WORKER_PROCESSES != processes:
+            _WORKER.stdin.close()
+            _WORKER.wait()
+            _WORKER = None
         if _WORKER is None or _WORKER.poll() is not None:
+            command = [_DEALII_SOLVER, "--serve"]
+            if processes > 1:
+                command = [*mpi.mpiexec(processes), *command]
             _WORKER = subprocess.Popen(
-                [_DEALII_SOLVER, "--serve"],
+                command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 text=True,
                 bufsize=1,
+                env=mpi.rank_environment(processes),
             )
+            _WORKER_PROCESSES = processes
         _WORKER.stdin.write(f"{wd / 'input.json'}\n")
         _WORKER.stdin.flush()
         reply = _WORKER.stdout.readline().strip()
@@ -212,7 +233,7 @@ def apply(inputs: InputSchema) -> OutputSchema:
     with tempfile.TemporaryDirectory() as tmpdir:
         wd = Path(tmpdir)
         _write_inputs(inputs, wd)
-        _run_solver(wd)
+        _run_solver(wd, _processes(inputs.hex_mesh.n_points))
         return _parse_outputs(wd)
 
 
