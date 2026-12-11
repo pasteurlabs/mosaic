@@ -11,6 +11,10 @@ compliance objective.
 CRITICAL import order: firedrake.adjoint must immediately follow firedrake so
 that it can monkey-patch solve/assemble and record operations on the adjoint
 tape.
+
+Problems with enough degrees of freedom run on several MPI processes (see
+``_DOFS_PER_PROCESS``) through ``mosaic_shared.mpi``. Every function except
+the endpoints runs on every process.
 """
 
 import hashlib
@@ -22,6 +26,7 @@ import meshio
 import numpy as np
 from firedrake import *  # noqa: F403
 from firedrake.adjoint import *  # noqa: F403
+from mosaic_shared import mpi
 from mosaic_shared.problems.structural_mesh import (
     InputSchema as _CanonicalInputSchema,
 )
@@ -29,6 +34,7 @@ from mosaic_shared.problems.structural_mesh import (
     OutputSchema as _CanonicalOutputSchema,
 )
 from mosaic_shared.schema_types import make_differentiable
+from mpi4py import MPI
 from pydantic import Field
 from scipy.spatial import cKDTree
 from tesseract_core.runtime import ShapeDType
@@ -74,7 +80,37 @@ def _build_firedrake_mesh(
     dirichlet_mask: np.ndarray,
     neumann_mask: np.ndarray,
 ):
-    """Convert numpy hex mesh arrays to a Firedrake Mesh via GMSH .msh file.
+    """Firedrake Mesh with tagged boundary facets, distributed over the processes.
+
+    Rank 0 writes the GMSH file (see `_write_gmsh`), and Firedrake reads it
+    and distributes the mesh.
+
+    Returns:
+        Tuple (mesh, neumann_offset), see `_write_gmsh`.
+    """
+    comm = MPI.COMM_WORLD
+    msh_path, neumann_offset = comm.bcast(
+        _write_gmsh(pts, cells, dirichlet_mask, neumann_mask)
+        if comm.rank == 0
+        else None,
+        root=0,
+    )
+    try:
+        mesh = Mesh(msh_path, comm=comm)
+    finally:
+        comm.barrier()
+        if comm.rank == 0:
+            os.unlink(msh_path)
+    return mesh, neumann_offset
+
+
+def _write_gmsh(
+    pts: np.ndarray,
+    cells: np.ndarray,
+    dirichlet_mask: np.ndarray,
+    neumann_mask: np.ndarray,
+) -> tuple[str, int]:
+    """Write numpy hex mesh arrays to a GMSH .msh file.
 
     Boundary facets are tagged with physical group IDs so that Firedrake can
     reference them as ``ds(tag)`` in Neumann integrals and as subdomain IDs
@@ -91,8 +127,8 @@ def _build_firedrake_mesh(
         neumann_mask: Per-node Neumann group index (0=free, k>=1 → group k).
 
     Returns:
-        Tuple (mesh, neumann_offset) where:
-            mesh: Firedrake Mesh with tagged boundary facets.
+        Tuple (msh_path, neumann_offset) where:
+            msh_path: Path of the GMSH file, which the caller deletes.
             neumann_offset: Integer offset added to Neumann group IDs in the mesh
                             tags (100 by default).
     """
@@ -197,14 +233,8 @@ def _build_firedrake_mesh(
 
     fd, msh_path = tempfile.mkstemp(suffix=".msh")
     os.close(fd)
-    try:
-        meshio.write(msh_path, mio_mesh, file_format="gmsh22")
-        mesh = Mesh(msh_path)
-    finally:
-        if os.path.exists(msh_path):
-            os.unlink(msh_path)
-
-    return mesh, neumann_offset
+    meshio.write(msh_path, mio_mesh, file_format="gmsh22")
+    return msh_path, neumann_offset
 
 
 # ---------------------------------------------------------------------------
@@ -233,7 +263,8 @@ def _cell_reorder_map(
     input_centroids = pts[input_cells].mean(axis=1)  # (n_input_cells, 3)
 
     # Firedrake cell centroids via coordinate field.
-    coord_arr = fd_mesh.coordinates.dat.data_ro  # (n_fd_nodes, 3)
+    # With several processes, a cell's nodes can be in the halo.
+    coord_arr = fd_mesh.coordinates.dat.data_ro_with_halos  # (n_fd_nodes, 3)
     cell_node_map = fd_mesh.coordinates.cell_node_map().values  # (n_fd_cells, 8)
     fd_centroids = coord_arr[cell_node_map].mean(axis=1)  # (n_fd_cells, 3)
 
@@ -531,6 +562,32 @@ def _replay_elasticity(
     return float(entry["Jhat"](rho_fn)), entry
 
 
+def _compliance(rho_values: np.ndarray, *args: Any) -> float:
+    """Compliance at this rho."""
+    return _replay_elasticity(rho_values, *args)[0]
+
+
+def _compliance_gradient(rho_values: np.ndarray, *args: Any) -> np.ndarray:
+    """dC/drho at this rho, in input cell order."""
+    _, entry = _replay_elasticity(rho_values, *args)
+    return mpi.gather_by_index(
+        MPI.COMM_WORLD,
+        entry["fd_to_input_cells"],
+        entry["Jhat"].derivative().dat.data_ro,
+        len(rho_values),
+    )
+
+
+# Fewest degrees of freedom per MPI process (record: mpi-processes). Smaller
+# problems run in one process, in the server.
+_DOFS_PER_PROCESS = 10_000
+
+
+def _processes(pts: np.ndarray) -> int:
+    """MPI processes for a mesh with these nodes."""
+    return mpi.process_count(3 * len(pts), _DOFS_PER_PROCESS)
+
+
 # ---------------------------------------------------------------------------
 # Tesseract endpoints
 # ---------------------------------------------------------------------------
@@ -554,18 +611,9 @@ def apply(inputs: InputSchema) -> OutputSchema:
     dm, dv = _extract_dirichlet(bc)
     nm, nv = _extract_neumann(bc)
 
-    J_val, _ = _replay_elasticity(
-        rho_values,
-        pts,
-        cells,
-        dm,
-        dv,
-        nm,
-        nv,
-        E_max=inputs.E_max,
-        nu=inputs.nu,
-        xmin=inputs.xmin,
-        penal=inputs.penal,
+    args = (pts, cells, dm, dv, nm, nv, inputs.E_max, inputs.nu, inputs.xmin)
+    J_val = mpi.run(
+        _compliance, rho_values, *args, inputs.penal, processes=_processes(pts)
     )
 
     return OutputSchema(compliance=np.float32(J_val))
@@ -608,23 +656,14 @@ def vector_jacobian_product(
     dm, dv = _extract_dirichlet(bc)
     nm, nv = _extract_neumann(bc)
 
-    _, entry = _replay_elasticity(
+    args = (pts, cells, dm, dv, nm, nv, inputs.E_max, inputs.nu, inputs.xmin)
+    dJ_drho = mpi.run(
+        _compliance_gradient,
         rho_values,
-        pts,
-        cells,
-        dm,
-        dv,
-        nm,
-        nv,
-        E_max=inputs.E_max,
-        nu=inputs.nu,
-        xmin=inputs.xmin,
-        penal=inputs.penal,
+        *args,
+        inputs.penal,
+        processes=_processes(pts),
     )
-
-    # Map Firedrake DG0 DOF order → input cell order.
-    dJ_drho = np.zeros(len(rho_values))
-    dJ_drho[entry["fd_to_input_cells"]] = entry["Jhat"].derivative().dat.data_ro
     grad_rho[: hm.n_faces] = (cot_c * dJ_drho).astype(np.float32)
     return {"rho": grad_rho}
 
