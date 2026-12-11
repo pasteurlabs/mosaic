@@ -60,3 +60,28 @@ def test_thread_env_keeps_only_thread_settings(monkeypatch):
         "OMP_NUM_THREADS": "4",
         "OPENBLAS_NUM_THREADS": "1",
     }
+
+
+def test_container_thread_env_is_recorded_per_solver(monkeypatch):
+    monkeypatch.setattr(hardware, "_nvml_ready", lambda: None)
+    monkeypatch.setattr(hardware, "_container_thread_env", {})
+    hardware.record_container_thread_env(
+        "fenics:latest",
+        ["PATH=/usr/bin", "OMP_NUM_THREADS=1", "OPENBLAS_NUM_THREADS=1"],
+    )
+    hardware.record_container_thread_env("jax-fem:latest", ["PATH=/usr/bin"])
+    info = hardware.get_hardware_info(
+        {"FEniCS": "fenics:latest", "JAX-FEM": "jax-fem:latest", "Dummy": "x:1"}
+    )
+    # A solver without a container started by this process is left out.
+    assert info["container_thread_env"] == {
+        "FEniCS": {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"},
+        "JAX-FEM": {},
+    }
+
+
+def test_no_container_thread_env_without_containers(monkeypatch):
+    monkeypatch.setattr(hardware, "_nvml_ready", lambda: None)
+    monkeypatch.setattr(hardware, "_container_thread_env", {})
+    assert "container_thread_env" not in hardware.get_hardware_info({"Dummy": "x:1"})
+    assert "container_thread_env" not in hardware.get_hardware_info()

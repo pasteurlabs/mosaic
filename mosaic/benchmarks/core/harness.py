@@ -100,7 +100,8 @@ class TimedResult:
     Attributes:
         times: Per-trial elapsed seconds. Empty if the warmup raised before
             any trial ran.
-        mem: ``{"vram_peak_mib", "ram_peak_mib"}`` from :class:`MemoryPoller`.
+        mem: ``{"vram_peak_mib", "ram_peak_mib", "cpu_busy_mean"}`` from
+            :class:`MemoryPoller`.
         wall_limit_hit: ``True`` iff the first trial exceeded ``wall_limit_s``
             and the loop stopped early.
         first_elapsed: Elapsed seconds for the first trial, or ``None`` if no
@@ -204,8 +205,9 @@ def run_timed_trials(
       * The poller covers setup, warmup and trials. ``vram_peak_mib`` is the
         peak used memory of device ``gpu_id`` and ``ram_peak_mib`` the peak
         memory of container ``container_id``; either is ``None`` when its
-        argument is. See :mod:`mosaic.benchmarks.core.memory` for what the
-        numbers include.
+        argument is. ``cpu_busy_mean`` is the container's mean CPU use over
+        the same window, in cores, and ``None`` without a container. See
+        :mod:`mosaic.benchmarks.core.memory` for what the numbers include.
     """
     sampler = MemoryPoller(gpu_id, container_id)
     times: list[float] = []

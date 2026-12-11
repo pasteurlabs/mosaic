@@ -167,7 +167,8 @@ SETUP_BCS = {
 # Shared "how the results were produced" callout, surfaced near the top of
 # every results page. The benchmark runs on GitHub-hosted runners: GPU solvers
 # on a Tesla T4 node, CPU-only solvers (``uses_gpu: false``) on a separate CPU
-# node, one VM per job.
+# node, one VM per job. Each page adds the GPU and CPU (with its core count)
+# that its cost results recorded.
 RESULTS_PROVENANCE = (
     "These are **example results**, produced automatically on GitHub-hosted "
     "runners and refreshed on every release. Each solver runs on its intended "
@@ -1112,9 +1113,18 @@ def generate_qmd_for_setup(
         "",
         RESULTS_PROVENANCE,
         "",
-        ":::",
-        "",
     ]
+    # The machines the setup's cost results recorded, as the check table's
+    # group notes name them.
+    scored = next((s for s in (scores or {}).get("setups", []) if s["key"] == key), {})
+    ran_on = [
+        f"{kind} solvers ran on {scored[field]}"
+        for kind, field in (("GPU", "gpu_model"), ("CPU", "cpu_model"))
+        if scored.get(field)
+    ]
+    if ran_on:
+        lines += [f"For the timings on this page, {' and '.join(ran_on)}.", ""]
+    lines += [":::", ""]
 
     bc = SETUP_BCS.get(key) or _bc_description(problem)
     if bc:

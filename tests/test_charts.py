@@ -121,17 +121,29 @@ def test_cost_subtitle_names_each_solvers_device():
         "gpus": ["Tesla T4, 16384 MiB"],
         "cpu": "AMD EPYC 7V12 64-Core Processor",
     }
-    cpu_node = {"cpu": "INTEL(R) XEON(R) PLATINUM 8573C"}
+    cpu_node = {"cpu": "AMD EPYC 7763 64-Core Processor", "cpu_physical_cores": 8}
 
     # One machine ran everything: the CPU-only solver used the GPU node's CPU.
+    # Older records have no core count.
     single = _cost_result("hardware", gpu_node, "JAX-FEM", "FEniCS")
-    assert _hardware_str([single], cfg) == "GPU Tesla T4 · CPU AMD EPYC 7V12"
+    assert (
+        _hardware_str([single], cfg)
+        == "GPU solvers on Tesla T4, CPU solvers on AMD EPYC 7V12"
+    )
 
     # CI: the CPU-only solver ran on a separate CPU node.
     split = _cost_result(
         "hardware_by_solver", {"JAX-FEM": gpu_node, "FEniCS": cpu_node}
     )
-    assert _hardware_str([split], cfg) == "GPU Tesla T4 · CPU INTEL XEON PLATINUM 8573C"
+    assert (
+        _hardware_str([split], cfg)
+        == "GPU solvers on Tesla T4, CPU solvers on AMD EPYC 7763 (8 cores)"
+    )
+
+    # Only the CPU-only solver has a record.
+    cpu_only = _cost_result("hardware", cpu_node, "FEniCS")
+    assert _hardware_str([cpu_only], cfg) == "CPU solvers on AMD EPYC 7763 (8 cores)"
+    assert _hardware_str([], cfg) == ""
 
 
 def _write_result(path, problem, suite, exp_key, sweep_key, by_solver):

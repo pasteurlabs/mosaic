@@ -6,6 +6,11 @@ discretization: FD
 numerics: "2nd-order central FD under incompressible RK4 (periodic); semi-Lagrangian advection, explicit diffusion (channel); CG pressure projection"
 ad_strategy: hybrid
 differentiable: true
+gradient_method: >
+  Reverse-mode AD in JAX through the jitted time loop, except at the
+  conjugate-gradient pressure solves, which phiflow differentiates implicitly with
+  one adjoint CG solve each. Each VJP re-runs the forward simulation, and the
+  compiled program is reused across calls with the same input shapes.
 uses_gpu: true
 internal_dtype: float32
 doc_url: "https://tum-pbs.github.io/PhiFlow/"

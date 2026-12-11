@@ -166,6 +166,28 @@ def test_recorded_time_to_plateau_wins_over_the_estimate(results: Path) -> None:
     assert plateaus["PICT"]["estimated"] and plateaus["PICT"]["seconds"] == 25.0
 
 
+def test_time_to_plateau_starts_at_the_first_loss_of_the_trace() -> None:
+    elapsed = [30.0, 31.0, 32.0, 33.0]
+    metrics = {"iters_to_plateau": 2, "n_iters": 3, "elapsed_s": elapsed}
+    rows = [
+        # Recorded before the harness started the clock at the first loss.
+        {"solver": "XLB", "metrics": {**metrics, "seconds_to_plateau": 32.0}},
+        # Several trials: the trace is the first trial's, so the mean stands.
+        {
+            "solver": "PICT",
+            "metrics": {
+                **metrics,
+                "iters_to_plateau": 2.0,
+                "seconds_to_plateau": 5.0,
+                "seconds_to_plateau_trials": [4.0, 6.0],
+            },
+        },
+    ]
+    plateaus = generate_results.scoreboard.plateau({"results": rows})
+    assert plateaus["XLB"]["seconds"] == 2.0
+    assert plateaus["PICT"]["seconds"] == 5.0
+
+
 def test_no_results_means_no_effort_block(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(generate_results, "RESULTS_DIR", tmp_path)
     assert generate_results._effort_block("ns-grid", "ns-2d-periodic") == []

@@ -30,7 +30,9 @@ Timing semantics (apply to every experiment in this module):
     context and allocator pools included) and of the solver container's
     memory. Allocator pools survive from one sweep point to the next, so a
     point's peak is at least what the smaller points before it left
-    resident. See :mod:`mosaic.benchmarks.core.memory`.
+    resident. ``cpu_busy_mean`` is the container's CPU time over the same
+    window divided by its wall time, the number of cores kept busy on
+    average. See :mod:`mosaic.benchmarks.core.memory`.
   * A per-trial wall-clock limit of ``_SPATIAL_WALL_S`` seconds is enforced.
     If the first trial exceeds this limit, the kernel sets ``stop_sweep``
     on its return so the framework marks remaining values as None and
@@ -136,10 +138,22 @@ def _timed_kernel(
 
 
 _CI_ISOLATION_NOTE = (
-    "Wall-clock times measured on dedicated per-suite VM in CI."
+    "Wall-clock times measured on a dedicated per-suite VM{cores} in CI."
     " Absolute times may vary ±10-15% across runs, and rankings can"
     " differ on other GPUs, most for solvers that compute in float64."
 )
+
+
+def _cost_extras(tags: dict[str, str] | None) -> dict:
+    """The hardware record and, in CI, the isolation note."""
+    hardware = get_hardware_info(tags)
+    extras: dict = {"hardware": hardware}
+    if os.environ.get("CI"):
+        cores = hardware.get("cpu_physical_cores")
+        extras["_isolation_note"] = _CI_ISOLATION_NOTE.format(
+            cores=f" with {cores} CPU cores" if cores else ""
+        )
+    return extras
 
 
 def _cost_aggregate(
@@ -147,9 +161,7 @@ def _cost_aggregate(
 ) -> dict:
     """Build unified result envelope for cost experiments."""
     flat_results = _flatten_by_solver(by_solver, sweep_key)
-    extras: dict = {"hardware": get_hardware_info()}
-    if os.environ.get("CI"):
-        extras["_isolation_note"] = _CI_ISOLATION_NOTE
+    extras = _cost_extras(_kw.get("tags"))
     return _build_result_envelope(
         cfg=cfg,
         suite="cost",
@@ -189,9 +201,7 @@ def _vjp_cost_aggregate(
         )
 
     flat_results = _flatten_by_solver(by_solver, sweep_key)
-    extras: dict = {"hardware": get_hardware_info()}
-    if os.environ.get("CI"):
-        extras["_isolation_note"] = _CI_ISOLATION_NOTE
+    extras = _cost_extras(_kw.get("tags"))
     return _build_result_envelope(
         cfg=cfg,
         suite="cost",
