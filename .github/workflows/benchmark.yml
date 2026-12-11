@@ -159,6 +159,9 @@ jobs:
                   exit 1
                 else
                   DOMAIN=$(echo "$DOMAIN_LIST" | python3 -c "import json,sys; print(json.load(sys.stdin)[0])")
+                  # Build only this domain's changed solvers. A mosaic_shared
+                  # change touches every solver dir, but only this domain runs.
+                  SOLVER_MATRIX=$(echo "$SOLVER_MATRIX" | DOMAIN="$DOMAIN" python3 -c "import json,os,sys; print(json.dumps([e for e in json.load(sys.stdin) if e['domain'] == os.environ['DOMAIN']]))")
                   # Scope problems to every problem in the changed domain.
                   PROBLEMS=$(uv run python .github/scripts/filter-problems-by-domain.py --problems all --domains "$DOMAIN")
                   if [[ -z "$PROBLEMS" ]]; then
