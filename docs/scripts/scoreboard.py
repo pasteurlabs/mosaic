@@ -484,8 +484,12 @@ def _relative_cost(
 def plateau(result: dict) -> dict[str, dict]:
     """Per solver in an optimization ``result``, when the loss levelled off.
 
-    ``iters`` is the harness's ``iters_to_plateau`` and ``seconds`` its
-    ``seconds_to_plateau``. Results recorded before the harness kept the time
+    ``iters`` is the harness's ``iters_to_plateau``. ``seconds`` is the time
+    from the first loss to the plateau, read off the run's ``elapsed_s`` trace
+    when that covers the whole run, as it does for a single trial, and the
+    harness's ``seconds_to_plateau`` otherwise. Results recorded before the
+    harness started the clock at the first loss count startup in that metric
+    until they are rerun. Results recorded before the harness kept the time
     get an estimate (``estimated``): the experiment's wall time for the solver
     times the share of its iterations run by then, which includes startup and
     compilation pro rata. Without ``n_iters`` (several trials whose lengths
@@ -500,6 +504,14 @@ def plateau(result: dict) -> dict[str, dict]:
             continue
         n, t = m.get("n_iters"), wall.get(r["solver"])
         seconds, estimated = m.get("seconds_to_plateau"), False
+        elapsed = m.get("elapsed_s")
+        if (
+            m.get("seconds_to_plateau_trials") is None
+            and float(iters).is_integer()
+            and isinstance(elapsed, list)
+            and int(iters) < len(elapsed)
+        ):
+            seconds = elapsed[int(iters)] - elapsed[0]
         if not _finite(seconds):
             estimated = True
             seconds = t * iters / n if _finite(n) and n > 0 and _finite(t) else None
@@ -866,7 +878,7 @@ def _plateau_td(p: dict | None, timed: bool, best: float | None) -> str:
     tip += (
         f", about {duration(t)} into the run (estimated from its wall time)"
         if p.get("estimated")
-        else f", {duration(t)} into the run"
+        else f", {duration(t)} after the first evaluation"
     )
     rel = f'<span class="ck-part">{_ratio_text(t / best)}</span>' if best else ""
     return (

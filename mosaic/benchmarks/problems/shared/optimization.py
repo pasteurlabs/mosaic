@@ -78,13 +78,15 @@ def _iters_to_plateau(losses: list[float], fraction: float = PLATEAU_FRACTION) -
 
 
 def _seconds_to_plateau(losses: list[float], elapsed: list[float]) -> float | None:
-    """Seconds from the start of a run until the loss levelled off.
+    """Seconds from the first loss of a run until the loss levelled off.
 
     ``elapsed[k]`` is the time at which ``losses[k]`` was known, so this is
-    ``elapsed`` at :func:`_iters_to_plateau`. It includes compilation and any
-    other work inside the run, such as snapshots.
+    ``elapsed`` at :func:`_iters_to_plateau` minus ``elapsed[0]``. Leaving out
+    the first evaluation leaves out the one-off startup it carries, such as
+    compilation and solver setup, which can outweigh hundreds of iterations on
+    a small problem. Other work inside the run, such as snapshots, is included.
     """
-    return elapsed[_iters_to_plateau(losses)] if elapsed else None
+    return elapsed[_iters_to_plateau(losses)] - elapsed[0] if elapsed else None
 
 
 def _check_finite_loss(loss_val: float, i: int) -> None:
