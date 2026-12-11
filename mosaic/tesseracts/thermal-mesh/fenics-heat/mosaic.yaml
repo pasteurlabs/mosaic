@@ -11,6 +11,9 @@ gradient_method: >
   forward solve at the requested density and source, then solves one adjoint system
   for each output with a nonzero cotangent, all with MUMPS. The tape and the
   compiled forms are reused across calls that differ only in density and source.
+  With the thermal-transient time loop, each gradient call records a fresh tape that
+  keeps every step (no checkpointing), then solves one adjoint sweep per output with
+  a nonzero cotangent.
 uses_gpu: false
 internal_dtype: float64
 doc_url: "https://fenicsproject.org/"
@@ -86,5 +89,13 @@ interventions:
           and conductivity_recovery_bfgs reached a final/initial misfit of
           0.02779 against 0.00020 with the nodal adjoint.
         evidence: "#167; #184, notes; comment above NodalSquaredErrorBlock."
+      heat-transient:
+        consequences: [cannot-express, incorrect-gradient]
+        symptom: >
+          The transient output is the same nodal sum, of the final
+          temperature, so it goes on the tape through the same block.
+        notes: >
+          Same code path as heat; not measured separately on this setup.
+        evidence: "As for heat: #167, #184."
     provenance: maintainer-authored
 deviations: []

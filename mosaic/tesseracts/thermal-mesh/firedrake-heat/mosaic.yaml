@@ -11,7 +11,10 @@ gradient_method: >
   forward solve at the requested density and source, then solves one adjoint system
   for each output with a nonzero cotangent, all with MUMPS. The tape, the forward
   and adjoint solvers and the MUMPS symbolic factorization are reused across calls
-  that differ only in density and source.
+  that differ only in density and source. With the thermal-transient time loop, each
+  gradient call records a fresh tape and differentiates the cotangent-weighted sum of
+  both outputs in one adjoint sweep; with adjoint_checkpoints the tape keeps that many
+  snapshots and recomputes the rest (Revolve).
 uses_gpu: false
 internal_dtype: float64
 doc_url: "https://www.firedrakeproject.org/"
@@ -45,5 +48,18 @@ interventions:
           be written in UFL, which Firedrake's custom quadrature may allow,
           was not checked.
         evidence: "#162; #167, summary; #184; current form from #229."
+      heat-transient:
+        consequences: [incorrect-gradient]
+        symptom: >
+          Not measured on this setup. The transient output is the same
+          nodal sum as on heat, of the final temperature, and on heat an
+          earlier integral approximation gave gradients that did not match
+          the reported value.
+        notes: >
+          The transient solve seeds one adjoint sweep with the misfit and
+          the compliance cotangents together (a cofunction at the final
+          temperature), so both outputs share one sweep. Not measured
+          without the seed on this setup.
+        evidence: "As for heat: #162, #167, #184, #229."
     provenance: contributor
 deviations: []

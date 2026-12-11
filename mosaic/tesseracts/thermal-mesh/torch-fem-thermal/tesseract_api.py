@@ -30,8 +30,9 @@ from mosaic_shared.problems.thermal_mesh import (
 from mosaic_shared.problems.thermal_mesh import (
     OutputSchema as _CanonicalOutputSchema,
 )
+from mosaic_shared.problems.thermal_mesh import check_steady
 from mosaic_shared.schema_types import make_differentiable
-from pydantic import Field
+from pydantic import Field, model_validator
 from tesseract_core.runtime import ShapeDType
 from torchfem import SolidHeat
 from torchfem.materials import IsotropicConductivity3D
@@ -48,6 +49,11 @@ class InputSchema(make_differentiable(_CanonicalInputSchema, ["rho", "source"]))
         default=3.0,
         description="SIMP penalisation exponent p (k(ρ) = k_min + (k_max−k_min)·ρ^p).",
     )
+
+    @model_validator(mode="after")
+    def _check_steady(self) -> "InputSchema":
+        check_steady(self, "torch-fem thermal")
+        return self
 
 
 class OutputSchema(

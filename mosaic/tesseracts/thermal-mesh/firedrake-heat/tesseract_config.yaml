@@ -1,8 +1,10 @@
 name: firedrake_heat_thermal_mesh
 version: "0.1.0"
 description: >
-  Firedrake P1 FEM heat-conduction solver with SIMP penalisation. Gradients (∂C/∂ρ,
-  ∂C/∂source) via firedrake-adjoint, complementing the FEniCS reference.
+  Firedrake P1 FEM heat-conduction solver with SIMP penalisation, steady or with a
+  backward Euler time loop (thermal-transient). Gradients (∂C/∂ρ, ∂C/∂source) via
+  firedrake-adjoint, with optional Revolve checkpointing for the time loop,
+  complementing the FEniCS reference.
 build_config:
   base_image: "firedrakeproject/firedrake:2026.4.0"
   skip_checks: true
