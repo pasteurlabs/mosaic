@@ -21,6 +21,7 @@ from collections.abc import Iterator
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from .config import Problem
 
@@ -95,6 +96,16 @@ def fixed_cfl_dt_steps(
             f"number of steps at N={N}, so the end time would differ across N"
         )
     return dt * cfl_N_base / N, int(scaled_steps)
+
+
+def end_time(inputs: dict) -> float:
+    """Total simulated time ``dt * steps`` of a tesseract input dict.
+
+    Thermal-transient nests ``dt`` and ``steps`` under ``inputs["transient"]``; the
+    other time-stepping problems (Navier-Stokes) keep them at the top level.
+    """
+    block = inputs.get("transient") or inputs
+    return float(np.asarray(block["dt"])[0]) * int(block["steps"])
 
 
 def convergence_order(errs_by_n: dict) -> float | None:

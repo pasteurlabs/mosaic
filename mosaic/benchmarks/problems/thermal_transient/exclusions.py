@@ -3,10 +3,10 @@
 
 """Per-solver exclusions for thermal-transient.
 
-Firedrake and FEniCS implement the time loop (``steps > 0`` in their thermal-mesh
+Firedrake and FEniCS implement the time loop (``transient`` set in their thermal-mesh
 tesseracts); FEniCS's legacy dolfin-adjoint has no checkpointing, so it runs only the
 full-tape side of the horizon sweep and analytic check. The other thermal-mesh
-tesseracts reject the transient fields, so they are listed here as not implemented
+tesseracts reject ``transient`` in their input schema, so they are listed here as not implemented
 rather than left to fail; deal.II's gradient experiments are categorically out, as in
 thermal-mesh, since it has no AD path.
 """
@@ -23,8 +23,8 @@ if TYPE_CHECKING:
 
 NO_TIME_LOOP = Exclusion(
     ExclusionCategory.NOT_IMPLEMENTED,
-    "This thermal-mesh tesseract has no time loop yet: it does not accept the "
-    "thermal-transient fields (initial_temperature, dt, steps).",
+    "This thermal-mesh tesseract has no time loop yet: its input schema rejects "
+    "the thermal-transient ``transient`` input.",
 )
 NO_CHECKPOINTING = Exclusion(
     ExclusionCategory.NOT_IMPLEMENTED,

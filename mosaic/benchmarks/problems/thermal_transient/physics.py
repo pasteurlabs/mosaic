@@ -29,7 +29,9 @@ def make_inputs(
     adjoint_checkpoints: int | str | None = None,
     **phys: Any,
 ) -> dict:
-    """Thermal-mesh inputs (no heat flux by default) plus the eigenmode, dt and steps.
+    """Thermal-mesh inputs (no heat flux by default) plus the ``transient`` settings.
+
+    ``transient`` holds the eigenmode as the initial temperature, dt and steps.
 
     The end time is fixed (lam * t_end = 1 for the uniform density rho_0 unless
     ``t_end`` is given) and dt = t_end / steps, so a sweep over ``steps`` refines the
@@ -46,9 +48,11 @@ def make_inputs(
     T_end = default_t_end(Lx, rho_0) if t_end is None else float(t_end)
     out = {
         **inputs,
-        "initial_temperature": eigenmode(points[:, 0], Lx),
-        "dt": np.array([T_end / steps], dtype=np.float32),
-        "steps": int(steps),
+        "transient": {
+            "initial_temperature": eigenmode(points[:, 0], Lx),
+            "dt": np.array([T_end / steps], dtype=np.float32),
+            "steps": int(steps),
+        },
     }
     if adjoint_checkpoints is not None:
         out["adjoint_checkpoints"] = (

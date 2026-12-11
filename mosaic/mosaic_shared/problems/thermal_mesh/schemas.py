@@ -10,7 +10,8 @@ source-identification error.
 Canonical interface
 -------------------
   Inputs:  rho (N,), source (N,), target_temperature (N_verts,),
-           boundary_conditions (MeshBC), hex_mesh (HexMesh)
+           boundary_conditions (MeshBC), hex_mesh (HexMesh),
+           transient (TransientSettings | None, thermal-transient only)
   Outputs: thermal_compliance (), identification_error ()
 
 The base schemas carry plain (non-`Differentiable`) array types.  Each solver
@@ -32,11 +33,39 @@ Solvers with additional material parameters (k_max, p_exp) should subclass
 ``InputSchema`` (after ``make_differentiable``) and add their additional fields.
 """
 
+from typing import Any
+
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from tesseract_core.runtime import Array, Float32
 
 from ...schema_types import HexMesh, MeshBC, MeshDirichletBC, MeshNeumannBC
+
+
+class TransientSettings(BaseModel):
+    """Backward Euler time loop of thermal-transient."""
+
+    initial_temperature: Array[(None,), Float32] = Field(
+        description=(
+            "Nodal temperature at t = 0, shape (n_nodes,), in the input node order. "
+            "Dirichlet nodes take their prescribed value regardless."
+        ),
+    )
+    dt: Array[(1,), Float32] = Field(
+        description="Time step of backward Euler (positive).",
+    )
+    steps: int = Field(
+        ge=1,
+        description="Number of backward Euler steps; total time = steps * dt.",
+    )
+
+    @model_validator(mode="after")
+    def _check_time_step(self) -> "TransientSettings":
+        # Tesseract's abstract_eval validates this schema with ShapeDType placeholders,
+        # which carry no value, so only a concrete dt is checked.
+        if isinstance(self.dt, np.ndarray) and not self.dt[0] > 0:
+            raise ValueError(f"steps = {self.steps} needs a positive dt, got {self.dt}")
+        return self
 
 
 class InputSchema(BaseModel):
@@ -79,6 +108,19 @@ class InputSchema(BaseModel):
             "n_points / n_faces give the active slice sizes."
         )
     )
+    transient: TransientSettings | None = Field(
+        default=None,
+        description=(
+            "Backward Euler time loop (thermal-transient); None solves the steady problem. "
+            "Solvers without a time loop reject it."
+        ),
+    )
+
+
+def check_steady(inputs: Any, solver: str) -> None:
+    """Raise if ``inputs`` asks for the time loop, for a solver that has none."""
+    if inputs.transient is not None:
+        raise ValueError(f"{solver} has no time loop; transient must be None")
 
 
 def make_default_inputs(

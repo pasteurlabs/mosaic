@@ -123,21 +123,49 @@ def test_discrete_output_converges_to_the_continuum_one():
     assert errs[2] < 1e-3
 
 
-def test_transient_inputs_need_positive_dt():
-    from mosaic.mosaic_shared.problems.thermal_transient import TransientFields
+def _transient(dt: float = 0.1, steps: int = 10, n: int = 5) -> dict:
+    return {
+        "initial_temperature": np.zeros(n, dtype=np.float32),
+        "dt": np.array([dt], dtype=np.float32),
+        "steps": steps,
+    }
 
-    TransientFields(steps=0)  # steady: dt unused
-    TransientFields(steps=10, dt=np.array([0.1], dtype=np.float32))
+
+def test_thermal_mesh_inputs_are_steady_unless_transient_is_given():
+    from mosaic.mosaic_shared.problems.thermal_mesh import (
+        InputSchema,
+        TransientSettings,
+        make_default_inputs,
+    )
+
+    inputs = make_default_inputs(nx=2, ny=1, nz=1)
+    assert InputSchema.model_validate(inputs).transient is None
+
+    n_nodes = len(inputs["hex_mesh"]["points"])
+    parsed = InputSchema.model_validate(
+        {**inputs, "transient": _transient(n=n_nodes)}
+    ).transient
+    assert isinstance(parsed, TransientSettings)
+    assert parsed.steps == 10
+    assert float(parsed.dt[0]) == pytest.approx(0.1)
+
+
+def test_transient_inputs_need_positive_dt():
+    from mosaic.mosaic_shared.problems.thermal_mesh import TransientSettings
+
+    TransientSettings(**_transient())
     for dt in (0.0, -0.1):
         with pytest.raises(ValueError, match="positive dt"):
-            TransientFields(steps=10, dt=np.array([dt], dtype=np.float32))
+            TransientSettings(**_transient(dt=dt))
+    with pytest.raises(ValueError):
+        TransientSettings(**_transient(steps=0))  # steps >= 1; None is the steady case
 
     # abstract_eval (used by tesseract-jax on every call) validates shapes, not values.
     from tesseract_core.runtime.schema_generation import create_abstract_eval_schema
 
     from mosaic.mosaic_shared.problems.thermal_mesh import OutputSchema
 
-    abstract_inputs, _ = create_abstract_eval_schema(TransientFields, OutputSchema)
+    abstract_inputs, _ = create_abstract_eval_schema(TransientSettings, OutputSchema)
     abstract_inputs.model_validate(
         {
             "inputs": {
@@ -147,3 +175,52 @@ def test_transient_inputs_need_positive_dt():
             }
         }
     )
+
+
+def test_end_time_reads_the_nested_or_flat_time_settings():
+    from mosaic.benchmarks.core.utils import end_time
+
+    assert end_time({"transient": _transient(dt=0.25, steps=8)}) == pytest.approx(2.0)
+    assert end_time({"dt": np.array([0.5]), "steps": 4}) == pytest.approx(2.0)
+    assert end_time(
+        {"transient": None, "dt": np.array([0.5]), "steps": 4}
+    ) == pytest.approx(2.0)
+
+
+def test_harness_inputs_validate_against_the_solver_schema():
+    """What make_inputs builds is what the solvers' input schema accepts, and the
+    analytic reference reads the same end time back, so neither side can drift."""
+    from tesseract_core.runtime.schema_generation import create_apply_schema
+
+    from mosaic.benchmarks.core.utils import end_time
+    from mosaic.benchmarks.problems import get_config
+    from mosaic.benchmarks.problems.shared.forward import _analytic_reference
+    from mosaic.mosaic_shared.problems.thermal_mesh import InputSchema, OutputSchema
+    from mosaic.mosaic_shared.schema_types import make_differentiable
+
+    problem = get_config("thermal-transient")
+    phys = {"nz": 1, "Lx": 2.0, "Ly": 1.0, "rho_0": 0.5, "nx": 8, "steps": 5}
+    ic = problem.make_ic["uniform"](**phys)
+    inputs = problem.make_inputs("JAX-FEM", ic, **phys)
+
+    apply_schema, _ = create_apply_schema(
+        make_differentiable(InputSchema, ["rho", "source"]), OutputSchema
+    )
+    validated = apply_schema.model_validate({"inputs": inputs}).inputs
+    assert validated.transient.steps == 5
+    assert end_time(inputs) == pytest.approx(default_t_end(2.0, 0.5), rel=1e-6)
+
+    ref = _analytic_reference(
+        ic_name="uniform",
+        seed=0,
+        phys=phys,
+        val=5,
+        sweep_key="steps",
+        analytic_params={"nx", "ny", "nz", "Lx", "rho_0", "steps"},
+        make_ic=problem.make_ic,
+        make_inputs=problem.make_inputs,
+        domain_extent=2.0,
+        analytic=discrete_output,
+        solver_name_for_inputs="JAX-FEM",
+    )
+    assert np.isfinite(ref).all()

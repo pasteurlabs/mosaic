@@ -39,6 +39,7 @@ from mosaic.benchmarks.core.experiment import (
 )
 from mosaic.benchmarks.core.io import save_field_snapshots_npz, try_load_npz
 from mosaic.benchmarks.core.runner import nonfinite_counts, run_with_gpu_pool
+from mosaic.benchmarks.core.utils import end_time
 
 # ── Science primitives ───────────────────────────────────────────────────────
 
@@ -200,7 +201,7 @@ def analytic_check(t: Any, ctx: KernelContext) -> dict:
     project = ctx.run.get("project")
     inputs = ctx.make_inputs(ctx.name, ctx.ic, **ctx.phys)
     base_ic = np.asarray(inputs[ctx.ic_key], dtype=np.float64)
-    t_end = float(np.asarray(inputs["dt"])[0]) * int(inputs["steps"])
+    t_end = end_time(inputs)
     params = inspect.signature(reference).parameters
     extra = {k: ctx.phys[k] for k in params if k in ctx.phys and k not in ("ic", "t")}
     ref = np.asarray(reference(base_ic, t=t_end, **extra), dtype=np.float64)
@@ -247,7 +248,7 @@ def analytic_param_check(t: Any, ctx: KernelContext) -> dict:
     reference = ctx.run["reference"]
     inputs = ctx.make_inputs(ctx.name, ctx.ic, **ctx.phys)
     base_ic = np.asarray(inputs[ctx.ic_key], dtype=np.float64)
-    t_end = float(np.asarray(inputs["dt"])[0]) * int(inputs["steps"])
+    t_end = end_time(inputs)
     params = inspect.signature(reference).parameters
     extra = {k: ctx.phys[k] for k in params if k in ctx.phys and k not in ("ic", "t")}
     ref = float(reference(base_ic, t=t_end, **extra))

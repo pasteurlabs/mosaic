@@ -14,7 +14,6 @@ import pytest
         "mosaic.mosaic_shared.problems.navier_stokes_grid",
         "mosaic.mosaic_shared.problems.structural_mesh",
         "mosaic.mosaic_shared.problems.thermal_mesh",
-        "mosaic.mosaic_shared.problems.thermal_transient",
     ],
 )
 def test_domain_schemas_define_input_and_output(module):

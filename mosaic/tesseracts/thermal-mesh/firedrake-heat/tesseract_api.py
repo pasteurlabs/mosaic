@@ -28,7 +28,6 @@ from mosaic_shared.problems.thermal_mesh import (
 from mosaic_shared.problems.thermal_mesh import (
     OutputSchema as _CanonicalOutputSchema,
 )
-from mosaic_shared.problems.thermal_transient import TransientFields
 from mosaic_shared.schema_types import make_differentiable
 from pydantic import Field
 from scipy.spatial import cKDTree
@@ -39,13 +38,12 @@ from tesseract_core.runtime import ShapeDType
 # ---------------------------------------------------------------------------
 
 
-class InputSchema(
-    make_differentiable(_CanonicalInputSchema, ["rho", "source"]), TransientFields
-):
+class InputSchema(make_differentiable(_CanonicalInputSchema, ["rho", "source"])):
     """Inputs for Firedrake thermal solver, extended with material parameters.
 
-    With ``steps > 0`` (thermal-transient) the solver takes ``steps`` backward Euler
-    steps from ``initial_temperature`` instead of the steady solve.
+    With ``transient`` set (thermal-transient) the solver takes ``transient.steps``
+    backward Euler steps from ``transient.initial_temperature`` instead of the steady
+    solve.
     """
 
     adjoint_checkpoints: int | None = Field(
@@ -445,7 +443,7 @@ def _gradient_pair(
 
 
 # ---------------------------------------------------------------------------
-# Transient solve (thermal-transient: steps > 0)
+# Transient solve (thermal-transient: transient is set)
 # ---------------------------------------------------------------------------
 
 # The mesh, function spaces and reorder maps for the last (mesh, BC) seen; the tape
@@ -496,7 +494,7 @@ def _transient_heat(
     V, DG0 = m["V"], m["DG0"]
     fd_cells, fd_nodes = m["fd_to_input_cells"], m["fd_to_input_nodes"]
     n_cells = len(cells)
-    steps = int(inputs.steps)
+    steps = int(inputs.transient.steps)
 
     # The tape is recorded only when a gradient is asked for, so a forward-only call
     # costs the forward solve alone.
@@ -530,9 +528,9 @@ def _transient_heat(
     k_field = k_min + (Constant(inputs.k_max) - k_min) * rho_fn ** Constant(
         inputs.p_exp
     )
-    dt = Constant(float(np.asarray(inputs.dt)[0]))
+    dt = Constant(float(np.asarray(inputs.transient.dt)[0]))
 
-    T0 = np.asarray(inputs.initial_temperature, dtype=np.float64)
+    T0 = np.asarray(inputs.transient.initial_temperature, dtype=np.float64)
     T_old = Function(V, name="T")
     known = fd_nodes < len(T0)
     T_old.dat.data[known] = T0[fd_nodes[known]]
@@ -631,7 +629,7 @@ def apply(inputs: InputSchema) -> OutputSchema:
         bc.neumann.values if bc.neumann else np.zeros((0, 1)), dtype=np.float64
     )
 
-    if inputs.steps > 0:
+    if inputs.transient is not None:
         C, I_val, _, _ = _transient_heat(inputs, pts, cells, dm, dv, vm, vv)
         return OutputSchema(
             thermal_compliance=np.float32(C), identification_error=np.float32(I_val)
@@ -705,7 +703,7 @@ def vector_jacobian_product(
         bc.neumann.values if bc.neumann else np.zeros((0, 1)), dtype=np.float64
     )
 
-    if inputs.steps > 0:
+    if inputs.transient is not None:
         _, _, d_rho, d_source = _transient_heat(
             inputs,
             pts,
