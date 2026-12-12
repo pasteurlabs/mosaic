@@ -1,0 +1,56 @@
+name: "DAFoam"
+backend: cpp
+family: projection
+scheme: "DAPimpleFoam (converged PIMPLE), discrete adjoint"
+discretization: FV
+numerics: "PIMPLE, Euler"
+ad_strategy: adjoint
+differentiable: true
+uses_gpu: false
+internal_dtype: float64
+doc_url: "https://dafoam.github.io"
+# What it took to run DAFoam here, beyond case files as in its tutorials.
+# Format: mosaic/benchmarks/core/interventions.py.
+abstraction: application
+interventions:
+  - id: symmetry-front-back
+    title: Closes the 2-D mesh with symmetry planes
+    level: L0
+    necessity: required
+    what: >
+      The one-cell-thick channel mesh has symmetry front and back planes
+      instead of the empty patches OpenFOAM uses for 2-D cases.
+    why:
+      ns-2d-cylinder:
+        consequences: [crash]
+        symptom: >
+          DAFoam rejects a 2-D mesh with empty patches.
+        notes: >
+          Uz becomes a solved component that stays near zero, so PIMPLE
+          checks convergence on p only.
+        evidence: "#295, notes; comments in tesseract_api.py."
+    provenance: mosaic-team
+  - id: converged-pimple-steps
+    title: Converges PIMPLE at every step
+    level: L0
+    necessity: required
+    what: >
+      DAPimpleFoam runs up to 50 outer iterations per step until the
+      pressure residual drops below 1e-9, with an unrelaxed final outer
+      iteration (UFinal and pFinal 1).
+    why:
+      ns-2d-cylinder:
+        consequences: [incorrect-gradient]
+        symptom: >
+          DAFoam's discrete adjoint linearizes the converged residual of
+          each step and assumes an unrelaxed final outer iteration, so an
+          unconverged or relaxed step leaves the adjoint inconsistent with
+          the forward run.
+        notes: >
+          Not measured. The relaxation factors follow DAFoam's example. About
+          40 outer iterations per step made the 20 cells per diameter
+          cylinder and the first drag_opt VJP exceed the 1200 s per-call
+          timeout on the CI CPU runner.
+        evidence: "#295, notes and benchmark run; comments in tesseract_api.py."
+    provenance: mosaic-team
+deviations: []
