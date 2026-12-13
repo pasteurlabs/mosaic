@@ -26,8 +26,11 @@ from mosaic.benchmarks.problems.thermal_transient.references import (
 _LX, _LY = 2.0, 1.0
 
 
-def _hex8_matrices(nx: int, ny: int, nz: int, Lz: float):
-    """Global stiffness (unit conductivity) and mass of a structured Q1 hex mesh."""
+def _hex8_matrices(nx: int, ny: int, nz: int, Lz: float, k=None):
+    """Global stiffness and mass of a structured Q1 hex mesh.
+
+    ``k`` is the conductivity per cell (x fastest, then y, then z); unit if None.
+    """
     h = np.array([_LX / nx, _LY / ny, Lz / nz])
     g = np.array([-1.0, 1.0]) / np.sqrt(3.0)
     corners = np.array(
@@ -72,7 +75,8 @@ def _hex8_matrices(nx: int, ny: int, nz: int, Lz: float):
                 dofs = [
                     nid(ix + int(c[0]), iy + int(c[1]), iz + int(c[2])) for c in corners
                 ]
-                K[np.ix_(dofs, dofs)] += Ke
+                ke = 1.0 if k is None else k[(iz * ny + iy) * nx + ix]
+                K[np.ix_(dofs, dofs)] += ke * Ke
                 M[np.ix_(dofs, dofs)] += Me
     x = np.tile(np.linspace(0.0, _LX, nx + 1), (ny + 1) * (nz + 1))
     return K, M, x
@@ -110,6 +114,82 @@ def test_dloss_drho_matches_central_differences_of_the_direct_solve(steps):
         None, t, nx=nx, ny=ny, nz=nz, Lx=_LX, rho_0=rho_0, steps=steps
     )
     assert exact == pytest.approx(fd, rel=1e-7)
+
+
+def test_discrete_temperature_matches_a_direct_3d_solve_for_any_density():
+    """The sparse solver behind the recovery target, on the mesh the solvers get."""
+    from mosaic.benchmarks.problems.shared.mesh import hex_mesh_arrays
+    from mosaic.benchmarks.problems.thermal_transient.references import (
+        discrete_temperature,
+    )
+
+    nx, ny, nz, Lz, dt, steps = 6, 3, 2, 0.5, 0.3, 7
+    rho = np.random.default_rng(0).uniform(0.05, 1.0, nx * ny * nz)
+    K, M, x = _hex8_matrices(nx, ny, nz, Lz, k=[conductivity(r) for r in rho])
+    free = x > 1e-12
+    A, Mf = (M + dt * K)[np.ix_(free, free)], M[np.ix_(free, free)]
+    T = eigenmode(x, _LX).astype(np.float64)[free]
+    for _ in range(steps):
+        T = np.linalg.solve(A, Mf @ T)
+    expected = np.zeros(len(x))
+    expected[free] = T
+
+    points, cells = hex_mesh_arrays(nx, ny, nz, _LX, _LY, Lz)
+    got = discrete_temperature(
+        rho, points, cells, eigenmode(points[:, 0], _LX), dt, steps
+    )
+    # float32 node coordinates on the mesh side
+    np.testing.assert_allclose(got, expected, rtol=1e-5, atol=1e-9)
+
+
+def test_recovery_target_is_the_final_temperature_of_the_true_density():
+    from mosaic.benchmarks.problems import get_config
+    from mosaic.benchmarks.problems.thermal_mesh.ics import _two_gaussians
+    from mosaic.benchmarks.problems.thermal_transient.references import (
+        discrete_temperature,
+    )
+
+    problem = get_config("thermal-transient")
+    phys = {"nz": 1, "Lx": _LX, "Ly": _LY, "nx": 8, "ny": 4, "steps": 5}
+    ic = problem.make_ic["uniform"](rho_0=0.5, **phys)
+    plain = problem.make_inputs("JAX-FEM", ic, **phys)
+    inputs = problem.make_inputs(
+        "JAX-FEM", ic, target_rho_from_two_gaussians=True, **phys
+    )
+    assert not np.any(plain["target_temperature"])
+
+    mesh = inputs["hex_mesh"]
+    points = np.asarray(mesh["points"])
+    target = inputs["target_temperature"]
+    assert target.dtype == np.float32 and target.shape == (len(points),)
+    assert not np.any(target[points[:, 0] == 0])
+
+    transient = inputs["transient"]
+    expected = discrete_temperature(
+        np.clip(_two_gaussians(**phys), 0.0, 1.0),
+        points,
+        np.asarray(mesh["faces"]),
+        transient["initial_temperature"],
+        float(transient["dt"][0]),
+        5,
+    )
+    np.testing.assert_allclose(target, expected, rtol=1e-6, atol=1e-9)
+    # the true density is far from uniform, so the target is not the uniform answer
+    uniform = discrete_temperature(
+        np.full(len(mesh["faces"]), 0.5),
+        points,
+        np.asarray(mesh["faces"]),
+        transient["initial_temperature"],
+        float(transient["dt"][0]),
+        5,
+    )
+    assert np.linalg.norm(target - uniform) > 0.1 * np.linalg.norm(uniform)
+
+    # the target solve has no flux, so a flux would give an unreachable target
+    with pytest.raises(ValueError, match="no heat flux"):
+        problem.make_inputs(
+            "JAX-FEM", ic, target_rho_from_two_gaussians=True, Q_total=1.0, **phys
+        )
 
 
 def test_discrete_output_converges_to_the_continuum_one():

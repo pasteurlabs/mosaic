@@ -163,3 +163,70 @@ def discrete_dloss_drho_uniform(
     nx, ny, nz = _mesh_args(nx, ny, nz, N)
     J, dJdk = discrete_J_and_dJdk(nx, ny, nz, Lx, rho_0, steps, t)
     return 2.0 * J * dJdk * dconductivity(rho_0)
+
+
+def _q1_element_matrices(corners: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Q1 stiffness and mass of one axis-aligned hex, in the order of its nodes.
+
+    2-point Gauss in each direction, which is exact for these products on a box.
+    """
+    lo, hi = corners.min(axis=0), corners.max(axis=0)
+    h = hi - lo
+    s = np.where(corners > (lo + hi) / 2, 1.0, -1.0)  # reference corner of each node
+    g = np.array([-1.0, 1.0]) / np.sqrt(3.0)
+    w = np.prod(h) / 8
+    Ke, Me = np.zeros((8, 8)), np.zeros((8, 8))
+    for q in np.array(np.meshgrid(g, g, g)).reshape(3, -1).T:
+        f = 1 + s * q
+        N = np.prod(f, axis=1) / 8
+        dN = np.stack(
+            [s[:, d] * np.prod(np.delete(f, d, axis=1), axis=1) / 8 for d in range(3)],
+            axis=1,
+        ) * (2 / h)
+        Ke += w * dN @ dN.T
+        Me += w * np.outer(N, N)
+    return Ke, Me
+
+
+def discrete_temperature(
+    rho: np.ndarray,
+    points: np.ndarray,
+    cells: np.ndarray,
+    initial_temperature: np.ndarray,
+    dt: float,
+    steps: int,
+    k_max: float = K_MAX,
+    p_exp: float = P_EXP,
+) -> np.ndarray:
+    """Nodal temperature after ``steps`` backward Euler steps, for any density field.
+
+    The same scheme as the solvers (Q1 hexes, consistent mass, unit heat capacity,
+    T = 0 at x = 0, insulated elsewhere, no flux or source), assembled in float64 on
+    the structured mesh, whose cells all have the same shape. Gives the target of the
+    conductivity recovery, so that a solver reaches zero misfit at the true density.
+    """
+    import scipy.sparse as sp
+    import scipy.sparse.linalg as spla
+
+    points = np.asarray(points, dtype=np.float64)
+    cells = np.asarray(cells)
+    Ke, Me = _q1_element_matrices(points[cells[0]])
+    k_min = K_MIN_RATIO * k_max
+    k = (
+        k_min
+        + (k_max - k_min) * np.clip(np.asarray(rho, np.float64), 0.0, 1.0) ** p_exp
+    )
+    rows = np.repeat(cells, 8, axis=1).ravel()
+    cols = np.tile(cells, (1, 8)).ravel()
+    n = len(points)
+    K = sp.csr_matrix(((k[:, None] * Ke.ravel()).ravel(), (rows, cols)), shape=(n, n))
+    M = sp.csr_matrix((np.tile(Me.ravel(), len(cells)), (rows, cols)), shape=(n, n))
+    free = points[:, 0] > 1e-9 * points[:, 0].max()
+    lu = spla.splu((M + dt * K)[free][:, free].tocsc())
+    M_free = M[free][:, free]
+    T = np.asarray(initial_temperature, dtype=np.float64)[free]
+    for _ in range(steps):
+        T = lu.solve(M_free @ T)
+    out = np.zeros(n)
+    out[free] = T
+    return out

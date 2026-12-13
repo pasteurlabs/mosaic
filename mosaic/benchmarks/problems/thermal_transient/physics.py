@@ -10,11 +10,12 @@ from typing import Any
 import numpy as np
 
 from mosaic.benchmarks.core.config import SolverSpec
+from mosaic.benchmarks.problems.thermal_mesh.ics import _two_gaussians
 from mosaic.benchmarks.problems.thermal_mesh.physics import (
     make_inputs as _thermal_inputs,
 )
 
-from .references import default_t_end, eigenmode
+from .references import K_MAX, P_EXP, default_t_end, discrete_temperature, eigenmode
 
 
 def make_inputs(
@@ -27,6 +28,7 @@ def make_inputs(
     rho_0: float = 0.5,
     Q_total: float = 0.0,
     adjoint_checkpoints: int | str | None = None,
+    target_rho_from_two_gaussians: bool = False,
     **phys: Any,
 ) -> dict:
     """Thermal-mesh inputs (no heat flux by default) plus the ``transient`` settings.
@@ -42,18 +44,38 @@ def make_inputs(
 
     ``adjoint_checkpoints`` (a count, or ``"sqrt"`` for ceil(sqrt(steps))) is passed on
     only when given, since only solvers with a checkpointing option accept the field.
+
+    ``target_rho_from_two_gaussians`` sets ``target_temperature`` to the exact discrete
+    final temperature for the two-Gaussian density, the target of the conductivity
+    recovery.
     """
     inputs = _thermal_inputs(spec, ic, Lx=Lx, Q_total=Q_total, **phys)
     points = np.asarray(inputs["hex_mesh"]["points"])[: inputs["hex_mesh"]["n_points"]]
     T_end = default_t_end(Lx, rho_0) if t_end is None else float(t_end)
-    out = {
-        **inputs,
-        "transient": {
-            "initial_temperature": eigenmode(points[:, 0], Lx),
-            "dt": np.array([T_end / steps], dtype=np.float32),
-            "steps": int(steps),
-        },
+    transient = {
+        "initial_temperature": eigenmode(points[:, 0], Lx),
+        "dt": np.array([T_end / steps], dtype=np.float32),
+        "steps": int(steps),
     }
+    out = {**inputs, "transient": transient}
+    if target_rho_from_two_gaussians:
+        if Q_total:
+            raise ValueError(
+                "the recovery target has no heat flux; set Q_total = 0 with "
+                "target_rho_from_two_gaussians"
+            )
+        cells = np.asarray(inputs["hex_mesh"]["faces"])[: inputs["hex_mesh"]["n_faces"]]
+        rho_true = np.clip(_two_gaussians(Lx=Lx, **phys), 0.0, 1.0)
+        out["target_temperature"] = discrete_temperature(
+            rho_true,
+            points,
+            cells,
+            transient["initial_temperature"],
+            float(transient["dt"][0]),
+            steps,
+            k_max=spec.input_overrides.get("k_max", K_MAX),
+            p_exp=spec.input_overrides.get("p_exp", P_EXP),
+        ).astype(np.float32)
     if adjoint_checkpoints is not None:
         out["adjoint_checkpoints"] = (
             int(np.ceil(np.sqrt(steps)))

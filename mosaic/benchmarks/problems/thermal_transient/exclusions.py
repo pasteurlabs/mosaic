@@ -16,7 +16,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from mosaic.benchmarks.core.config import Exclusion, ExclusionCategory
-from mosaic.benchmarks.problems.thermal_mesh.exclusions import DEALII_NO_VJP
+from mosaic.benchmarks.problems.thermal_mesh.exclusions import (
+    DEALII_NO_VJP,
+    DEALII_NON_DIFFERENTIABLE_OPT,
+)
 
 if TYPE_CHECKING:
     from mosaic.benchmarks.core.config import Problem
@@ -36,12 +39,13 @@ _UNPORTED = ("jax_fem", "torch_fem_thermal")
 
 def register(problem: Problem) -> None:
     """Attach per-solver exclusions; called once from ``config.py``."""
-    for suite in ("forward", "gradient", "cost"):
+    for suite in ("forward", "gradient", "cost", "optimization"):
         problem.exclude(suite, {k: NO_TIME_LOOP for k in _UNPORTED})
     problem.exclude("forward", {"dealii_heat": NO_TIME_LOOP})
     problem.exclude("cost/temporal_cost", {"dealii_heat": NO_TIME_LOOP})
     problem.exclude("cost/vjp_cost", {"dealii_heat": DEALII_NO_VJP})
     problem.exclude("gradient", {"dealii_heat": DEALII_NO_VJP})
+    problem.exclude("optimization", {"dealii_heat": DEALII_NON_DIFFERENTIABLE_OPT})
     for key in (
         "gradient/horizon_sweep_limits/checkpoint",
         "gradient/analytic_check/checkpoint",
