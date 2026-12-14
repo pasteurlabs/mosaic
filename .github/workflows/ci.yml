@@ -58,6 +58,41 @@ jobs:
       - name: Validate all problem configs
         run: uv run python .github/scripts/validate-problem-configs.py
 
+  test-mpi:
+    name: Test MPI process pool
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v10.3.3
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: "pyproject.toml"
+
+      - name: Install MPICH
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mpich
+
+      - name: Install dependencies
+        run: |
+          cp production.uv.lock uv.lock && uv sync --frozen --extra dev && uv pip install mpi4py
+          # The pool tests skip without MPI, so fail here if it is missing.
+          uv run --no-sync python -c "from mpi4py import MPI; print(MPI.Get_library_version())"
+
+      - name: Run tests
+        run: |
+          uv run --no-sync pytest tests/test_mpi_pool.py \
+            --cov=mosaic \
+            --cov-branch \
+            --cov-report=xml:coverage.xml
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v6.0.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          fail_ci_if_error: false
+
   validate-tesseracts:
     name: Validate tesseract configs
     runs-on: ubuntu-latest
@@ -80,7 +115,7 @@ jobs:
   ci-ok:
     name: All checks passed
     if: always()
-    needs: [lint, test, validate-tesseracts]
+    needs: [lint, test, test-mpi, validate-tesseracts]
     runs-on: ubuntu-latest
     steps:
       - name: Decide status
@@ -89,10 +124,12 @@ jobs:
           # "result" is one of: success, failure, cancelled, skipped.
           echo "lint: ${{ needs.lint.result }}"
           echo "test: ${{ needs.test.result }}"
+          echo "test-mpi: ${{ needs.test-mpi.result }}"
           echo "validate-tesseracts: ${{ needs.validate-tesseracts.result }}"
 
           if [[ "${{ needs.lint.result }}" != "success" \
              || "${{ needs.test.result }}" != "success" \
+             || "${{ needs.test-mpi.result }}" != "success" \
              || "${{ needs.validate-tesseracts.result }}" != "success" ]]; then
             echo "::error::One or more required checks did not succeed."
             exit 1
