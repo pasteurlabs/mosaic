@@ -114,7 +114,10 @@ def _build_fenics_mesh(pts: np.ndarray, cells: np.ndarray) -> Mesh:
         meshio.write(xdmf_path, mio_mesh, file_format="xdmf")
     xdmf_path = comm.bcast(xdmf_path, root=0)
     try:
-        mesh = Mesh(comm)
+        # Mesh() is on MPI_COMM_WORLD. dolfin-adjoint's Mesh(comm) copies the
+        # coordinates of the empty mesh, which aborts the process on x86-64
+        # ("gmp: overflow in mpz type").
+        mesh = Mesh()
         with XDMFFile(comm, xdmf_path) as xf:
             xf.read(mesh)
     finally:
