@@ -110,12 +110,14 @@ def _status_emit_snapshot(
     diff_against: str | None,
     run_scope: str | None = None,
     diff_label: str | None = None,
+    docs_url: str | None = None,
 ) -> None:
     """Handle --format md/json: build snapshot(s) and emit to stdout.
 
     For ``json`` writes a dict snapshot; for ``md`` renders a markdown report,
     optionally prepended with a diff against a saved snapshot file and a
-    coverage banner built from ``run_scope``.
+    coverage banner built from ``run_scope``. ``docs_url`` links the diff's
+    experiments to their charts.
     """
     import json as _json
 
@@ -160,6 +162,7 @@ def _status_emit_snapshot(
                 render_diff_markdown(
                     diff_snapshots(old_snapshot, new_snapshot, measured=measured),
                     label=diff_label or "base",
+                    docs_url=docs_url,
                 )
             )
             diff_rendered = True

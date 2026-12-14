@@ -154,6 +154,32 @@ def setup_of(problem: str, experiment: str) -> Setup | None:
     return next((s for s in candidates if not s.claims), None)
 
 
+def results_anchor(suite: str, experiment: str) -> str:
+    """Heading id of an experiment on its setup's results page.
+
+    For example ``exp-forward-agreement-tgv``. Shared by the results pages,
+    the Results overview explorer and the links in the PR status diff.
+    """
+    key = experiment.replace("/", "-").replace("_", "-") or "overview"
+    return f"exp-{suite}-{key}"
+
+
+def results_path(problem: str, label: str) -> str | None:
+    """Where the docs show an experiment's results, relative to the site root.
+
+    ``label`` is ``"<suite>/<experiment>"``. Returns ``None`` when no setup
+    of ``problem`` owns the experiment.
+    """
+    setup = setup_of(problem, label)
+    if setup is None:
+        return None
+    suite, _, experiment = label.partition("/")
+    # The cost suite draws one chart for all its experiments, under the
+    # suite's heading rather than one heading per experiment.
+    anchor = f"suite-{suite}" if suite == "cost" else results_anchor(suite, experiment)
+    return f"results/{setup.key}.html#{anchor}"
+
+
 def domain_of(setup: str) -> str | None:
     """The tesseract directory under mosaic/tesseracts/ that serves ``setup``."""
     return next((d for d, keys in DOMAIN_SETUPS.items() if setup in keys), None)

@@ -692,15 +692,6 @@ class TestMetricDiff(unittest.TestCase):
         better = self._diff({"cosine": 0.90}, {"cosine": 0.99})
         self.assertEqual(better["metric_shifts"][0]["direction"], "improvement")
 
-    def test_timing_is_indicative_and_uses_wide_threshold(self) -> None:
-        # cost_time_s threshold is 0.35 → a 20% move stays quiet.
-        quiet = self._diff({"cost_time_s": 1.0}, {"cost_time_s": 1.2})
-        self.assertEqual(quiet["metric_shifts"], [])
-        # A 90% slowdown fires, flagged indicative.
-        loud = self._diff({"cost_time_s": 1.0}, {"cost_time_s": 1.9})
-        self.assertEqual(len(loud["metric_shifts"]), 1)
-        self.assertEqual(loud["metric_shifts"][0]["confidence"], "indicative")
-
     def test_row_indicative_metrics_are_flagged_indicative(self) -> None:
         from mosaic.benchmarks.core.status import diff_snapshots
 
@@ -743,41 +734,35 @@ class TestMetricDiff(unittest.TestCase):
     def test_render_splits_firm_from_indicative(self) -> None:
         from mosaic.benchmarks.core.status import diff_snapshots, render_diff_markdown
 
-        old = self._snap({"rel_err": 1e-4})
-        new = self._snap({"rel_err": 3e-4})
-        # Add an indicative timing shift on a second row.
-        for snap, t in ((old, 1.0), (new, 1.9)):
-            snap["problems"]["ns-grid"]["rows"].append(
-                {
-                    "suite": "cost",
-                    "experiment": "scaling",
-                    "label": "cost/scaling",
-                    "cells": {
-                        "exponax": {
-                            "status": "ok",
-                            "reason": "",
-                            "category": "",
-                            "stale": False,
-                            "resource_frontier": "",
-                            "metrics": {"cost_time_s": t},
-                        }
-                    },
-                }
-            )
+        old = self._snap({"rel_err": 1e-4, "final_loss": 1.0})
+        new = self._snap({"rel_err": 3e-4, "final_loss": 30.0})
+        new["problems"]["ns-grid"]["rows"][0]["indicative_metrics"] = ["final_loss"]
         md = render_diff_markdown(diff_snapshots(old, new))
         self.assertIn("### 📊 Metric changes", md)
-        self.assertIn("### ⏱ Timing (indicative", md)
+        self.assertIn("### 〰 Path-dependent results (indicative)", md)
         self.assertIn("2 metric change(s)", md)
 
-    def test_render_puts_path_dependent_shifts_outside_timing(self) -> None:
+    def test_shift_carries_and_renders_the_check_limit(self) -> None:
         from mosaic.benchmarks.core.status import diff_snapshots, render_diff_markdown
 
-        new = self._snap({"final_loss": 30.0})
-        new["problems"]["ns-grid"]["rows"][0]["indicative_metrics"] = ["final_loss"]
-        md = render_diff_markdown(diff_snapshots(self._snap({"final_loss": 1.0}), new))
-        self.assertIn("### 〰 Path-dependent results (indicative)", md)
-        self.assertNotIn("Timing", md)
-        self.assertNotIn("### 📊 Metric changes", md)
+        new = self._snap({"rel_err": 2.91e-5, "cosine": 0.90})
+        cell = new["problems"]["ns-grid"]["rows"][0]["cells"]["exponax"]
+        cell["limits"] = {"rel_err": 1e-2, "cosine": 0.99}
+        d = diff_snapshots(self._snap({"rel_err": 2.53e-5, "cosine": 0.999}), new)
+        limits = {s["metric"]: s["limit"] for s in d["metric_shifts"]}
+        self.assertEqual(limits, {"rel_err": 1e-2, "cosine": 0.99})
+        md = render_diff_markdown(d)
+        self.assertIn(
+            "2.53e-05 → 2.91e-05 (+15%); its check flags values above 0.01", md
+        )
+        self.assertIn("0.999 → 0.9 (-10%); its check flags values below 0.99", md)
+
+    def test_shift_without_a_limit_names_none(self) -> None:
+        from mosaic.benchmarks.core.status import render_diff_markdown
+
+        d = self._diff({"rel_err": 1e-4}, {"rel_err": 3e-4})
+        self.assertIsNone(d["metric_shifts"][0]["limit"])
+        self.assertNotIn("its check flags", render_diff_markdown(d))
 
     def test_render_label_names_the_comparison_point(self) -> None:
         """The diff header names its comparison point (e.g. a release tag)."""
@@ -804,17 +789,39 @@ class TestMetricCollection(unittest.TestCase):
         _collect_metrics_for_suite(suite, exp_label, data, cells)
         return cells[solver]
 
-    def test_cost_median_time(self) -> None:
+    def test_cost_points_keep_time_and_memory_per_sweep_value(self) -> None:
         data = {
             "schema_version": 1,
-            "sweep": {"key": "N", "values": ["16", "32"]},
+            "sweep": {"key": "N", "values": ["16", "32", "64"]},
             "results": [
-                {"solver": "s", "sweep_value": "16", "metrics": {"mean": 1.0}},
+                {
+                    "solver": "s",
+                    "sweep_value": "16",
+                    "metrics": {
+                        "mean": 1.0,
+                        "vram_peak_mib": 512.0,
+                        "ram_peak_mib": None,
+                    },
+                },
                 {"solver": "s", "sweep_value": "32", "metrics": {"mean": 3.0}},
+                # A resource ceiling has no time, so it is no point.
+                {
+                    "solver": "s",
+                    "sweep_value": "64",
+                    "metrics": {
+                        "status": "failed",
+                        "failure_type": "OOM",
+                        "vram_peak_mib": 15000.0,
+                    },
+                },
             ],
         }
         cell = self._collect("cost", "scaling", data)
-        self.assertAlmostEqual(cell.metrics["cost_time_s"], 2.0)
+        self.assertEqual(
+            cell.points,
+            {"16": {"time_s": 1.0, "vram_peak_mib": 512.0}, "32": {"time_s": 3.0}},
+        )
+        self.assertEqual(cell.metrics, {})
 
     def test_fd_check_best_rel_err_and_cosine(self) -> None:
         data = {
@@ -931,6 +938,7 @@ class TestDiffScoping(unittest.TestCase):
             "stale": False,
             "resource_frontier": extra.get("frontier", ""),
             "metrics": extra.get("metrics", {}),
+            "points": extra.get("points", {}),
         }
 
     def _snap(self, cells_by_problem: dict) -> dict:
@@ -1030,7 +1038,7 @@ class TestDiffScoping(unittest.TestCase):
                 "ns-grid": {
                     "spatial": {
                         "PhiFlow": self._cell(
-                            "ok", frontier="", metrics={"cost_time_s": 1.0}
+                            "ok", frontier="", points={"64": {"time_s": 1.0}}
                         )
                     }
                 }
@@ -1041,7 +1049,7 @@ class TestDiffScoping(unittest.TestCase):
                 "ns-grid": {
                     "spatial": {
                         "PhiFlow": self._cell(
-                            "ok", frontier="64", metrics={"cost_time_s": 5.0}
+                            "ok", frontier="64", points={"64": {"time_s": 5.0}}
                         )
                     }
                 }
@@ -1051,7 +1059,7 @@ class TestDiffScoping(unittest.TestCase):
             old, new, measured={"problems": ["ns-grid"], "solvers": ["jax-cfd"]}
         )
         self.assertEqual(d["frontier_shifts"], [])
-        self.assertEqual(d["metric_shifts"], [])
+        self.assertEqual(d["point_shifts"], [])
 
 
 class TestDiffScopeHelper(unittest.TestCase):

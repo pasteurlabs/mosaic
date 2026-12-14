@@ -15,7 +15,9 @@ User-defined checks can be plain functions with the same signature — the
 classifier doesn't care whether a check came from a factory or was
 hand-written, only that its signature accepts the summary. Add a new check
 by writing it next to the ``.add_experiment(status_check=[...])`` call —
-no core-code edits needed.
+no core-code edits needed. A check that bounds one of the status diff's
+metrics can say so with :func:`with_limit`, and the diff then shows that
+bound next to the metric's change.
 """
 
 from __future__ import annotations
@@ -104,6 +106,19 @@ class OptimizationSummary:
 # ── Built-in check factories ─────────────────────────────────────────────────
 
 
+def with_limit(
+    check: Callable, quantity: str, bound: Callable[[Any], float | None]
+) -> Callable:
+    """Record on *check* the value of *quantity* past which it fires.
+
+    ``check.limit`` is ``(quantity, bound)``, where ``bound(summary)`` returns
+    that value for one solver's summary, or ``None`` when the check can't
+    state one.
+    """
+    check.limit = (quantity, bound)
+    return check
+
+
 def median_k(k: float, floor: float = 0.0) -> Callable[[ForwardSummary], CheckOutcome]:
     """Anomaly if the solver's error exceeds ``k × peer-median`` on at least half of valid sweep points.
 
@@ -160,7 +175,9 @@ def max_error(
             f"error {worst[1]:.3g} at sweep={worst[0]} > max_error={threshold}",
         )
 
-    return _check
+    # With ``at``, the bound covers one sweep point, while the status diff
+    # compares the error across the whole sweep.
+    return with_limit(_check, "error", lambda _s: threshold if at is None else None)
 
 
 def min_order(order: float) -> Callable[[ForwardSummary], CheckOutcome]:
@@ -213,7 +230,7 @@ def min_cosine(threshold: float) -> Callable[[FdCheckSummary], CheckOutcome]:
             return None
         return ("anomaly", f"best FD cosine {s.best_cosine:.4f} < {threshold}")
 
-    return _check
+    return with_limit(_check, "cosine", lambda _s: threshold)
 
 
 def max_rel_err(threshold: float) -> Callable[[FdCheckSummary], CheckOutcome]:
@@ -227,7 +244,7 @@ def max_rel_err(threshold: float) -> Callable[[FdCheckSummary], CheckOutcome]:
             f"best-ε median FD rel_err {s.best_rel_err:.2e} > max_rel_err={threshold:.0e}",
         )
 
-    return _check
+    return with_limit(_check, "rel_err", lambda _s: threshold)
 
 
 def rel_err_peer_outlier(k: float) -> Callable[[FdCheckSummary], CheckOutcome]:
@@ -249,7 +266,12 @@ def rel_err_peer_outlier(k: float) -> Callable[[FdCheckSummary], CheckOutcome]:
             ),
         )
 
-    return _check
+    def _bound(s: FdCheckSummary) -> float | None:
+        if s.peer_rel_err_median is None or s.peer_rel_err_median <= 0:
+            return None
+        return k * s.peer_rel_err_median
+
+    return with_limit(_check, "rel_err", _bound)
 
 
 def max_final_ratio(threshold: float) -> Callable[[OptimizationSummary], CheckOutcome]:
@@ -266,7 +288,7 @@ def max_final_ratio(threshold: float) -> Callable[[OptimizationSummary], CheckOu
             f"final/initial = {s.final_initial_ratio:.2f} (> {threshold})",
         )
 
-    return _check
+    return with_limit(_check, "final_ratio", lambda _s: threshold)
 
 
 def max_final_peer_dev(

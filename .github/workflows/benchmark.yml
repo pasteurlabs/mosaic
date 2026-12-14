@@ -429,7 +429,11 @@ jobs:
               DIFF_FLAG="$DIFF_FLAG --diff-label ${{ steps.prev_release.outputs.tag }}"
             fi
           fi
-          uv run mosaic status --format md $DIFF_FLAG --run-scope run-scope.json > status-report.md
+          # Only docs-publish.yml knows the docs preview URL, since resolving
+          # it needs repo secrets. post-status-comment.sh puts it in place of
+          # this placeholder, so each experiment links to its chart.
+          uv run mosaic status --format md $DIFF_FLAG --run-scope run-scope.json \
+            --docs-url '@DOCS_PREVIEW_URL@' > status-report.md
 
       # ── Render docs site on GHA ────────────────────────────────────────
       # The docs are rendered here (where the full mosaic/jax stack is already

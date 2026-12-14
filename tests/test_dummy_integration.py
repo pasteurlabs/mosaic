@@ -1352,15 +1352,15 @@ _PARTIAL_KERNELS = (
     "vjp_cost",
 )
 
-# Metrics measured afresh on every run: timings (``cost_time_s`` is the status
-# cell's), memory peaks and CPU use.
+# Metrics measured afresh on every run: timings (``time_s`` is a status cell
+# point's), memory peaks and CPU use.
 _MEASURED = {
     "mean",
     "std",
     "trials_s",
     "first_call_s",
     "wall_time_s",
-    "cost_time_s",
+    "time_s",
     "ram_peak_mib",
     "vram_peak_mib",
     "cpu_busy_mean",
@@ -1490,7 +1490,11 @@ def _saved_run(cfg, exp_key: str) -> tuple[dict, dict, dict]:
     suite, _, name = exp_key.partition("/")
     row = next(r for r in collect_status(cfg, [suite]).rows if r.experiment == name)
     cells = {
-        s: dataclasses.replace(c, metrics=_unmeasured(c.metrics))
+        s: dataclasses.replace(
+            c,
+            metrics=_unmeasured(c.metrics),
+            points={v: _unmeasured(p) for v, p in c.points.items()},
+        )
         for s, c in row.cells.items()
     }
     return data, fields, cells
