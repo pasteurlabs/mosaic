@@ -87,4 +87,32 @@ interventions:
           0.02779 against 0.00020 with the nodal adjoint.
         evidence: "#167; #184, notes; comment above NodalSquaredErrorBlock."
     provenance: maintainer-authored
+  - id: mpi-processes
+    title: Runs larger meshes on several MPI processes
+    level: L0
+    necessity: choice
+    what: >
+      Meshes with at least 20,000 nodes are solved on several MPI
+      processes, one per 10,000 nodes and at most one per physical core
+      (or MOSAIC_CPU_BUDGET if set). DOLFIN distributes the mesh over them
+      when it reads it. The processes start on the first such call and are
+      kept for later ones. Smaller meshes are solved in the server process.
+    why:
+      heat:
+        consequences: [too-slow]
+        symptom: >
+          On one process, apply plus VJP at nx = 512 takes 13.9 s against
+          7.1 s on four.
+        notes: >
+          The floor of 10,000 degrees of freedom per process is the one
+          the FEniCSx record uses and was not tuned. Every run on several
+          processes was faster than one process, from nx = 64 (4,290
+          nodes) up. Outputs and gradients matched one process to within
+          1e-12.
+        evidence: >
+          Medians of 3 warm apply plus VJP calls at 1, 2, 4 and 8
+          processes, nx = 64 to 512, on an Apple M1 Pro (8 performance and
+          2 efficiency cores) under Docker, shared with other jobs,
+          2026-12-09; not yet published.
+    provenance: mosaic-team
 deviations: []

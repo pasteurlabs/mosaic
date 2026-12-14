@@ -46,4 +46,36 @@ interventions:
           was not checked.
         evidence: "#162; #167, summary; #184; current form from #229."
     provenance: contributor
+  - id: mpi-processes
+    title: Runs larger meshes on several MPI processes
+    level: L0
+    necessity: choice
+    what: >
+      Meshes with at least 20,000 nodes are solved on several MPI
+      processes, one per 10,000 nodes and at most one per physical core
+      (or MOSAIC_CPU_BUDGET if set). Rank 0 writes the mesh file and
+      Firedrake distributes the mesh over the processes. The processes
+      start on the first such call and are kept for later ones. Smaller
+      meshes are solved in the server process.
+    why:
+      heat:
+        consequences: [too-slow]
+        symptom: >
+          On one process, apply plus VJP at nx = 512 takes 6.5 s against
+          4.3 s on two and 2.6 s on four.
+        notes: >
+          The floor of 10,000 degrees of freedom per process is the one
+          the FEniCSx record uses and was not tuned. Every run with at
+          least that many nodes per process was faster than one process.
+          Each process adds memory: at nx = 512 the container peaked at
+          2.4 GB on one process, 2.8 GB on two and 3.4 GB on four, and at
+          nx = 1024 four processes exceeded the 7.7 GB of the test machine,
+          where one process ran in 74 s per call. Outputs and gradients
+          matched one process to within 3e-9.
+        evidence: >
+          Medians of 3 warm apply plus VJP calls at 1, 2, 4 and 8
+          processes, nx = 64 to 1024, on an Apple M1 Pro (8 performance
+          and 2 efficiency cores) under Docker with 7.7 GB, shared with
+          other jobs, 2026-12-09; not yet published.
+    provenance: mosaic-team
 deviations: []

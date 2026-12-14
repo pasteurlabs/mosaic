@@ -13,19 +13,22 @@ import sys
 import textwrap
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from mosaic.mosaic_shared import mpi
 
-# The pool's ranks run ``python -m mosaic_shared.mpi``. In a tesseract, the
-# runtime puts the API's directory, which holds the vendored copy, on
-# PYTHONPATH. Here the ranks import the source package from this directory.
+# The pool's ranks run ``python -m mosaic_shared.mpi``, and solvers import
+# ``mosaic_shared`` too. In a tesseract, the runtime puts the API's directory,
+# which holds the vendored copy, on sys.path and PYTHONPATH. Here the test
+# functions import the source package from this directory.
 _MOSAIC_DIR = Path(__file__).resolve().parents[1] / "mosaic"
 
 # A tesseract's API module is loaded from its file under a name of the
 # runtime's choosing, and the pool's ranks have to load it the same way.
 _FUNCTIONS = textwrap.dedent(
     """
+    import numpy as np
     from mpi4py import MPI
 
     _calls = 0
@@ -40,6 +43,14 @@ _FUNCTIONS = textwrap.dedent(
         global _calls
         _calls += 1
         return _calls
+
+    def gathered_ranks(size):
+        from mosaic_shared import mpi
+
+        # Rank r owns the entries r, r + n, r + 2n, ... of the result.
+        comm = MPI.COMM_WORLD
+        index = np.arange(comm.rank, size, comm.size)
+        return mpi.gather_by_index(comm, index, 10.0 * index, size)
 
     def fail_on(rank):
         if MPI.COMM_WORLD.rank == rank:
@@ -62,6 +73,7 @@ needs_mpi = pytest.mark.skipif(not _has_mpi(), reason="needs mpi4py and mpiexec"
 @pytest.fixture
 def functions(tmp_path, monkeypatch):
     """The test functions as a module loaded from a file, like a tesseract API."""
+    monkeypatch.syspath_prepend(str(_MOSAIC_DIR))
     pythonpath = [str(_MOSAIC_DIR), os.environ.get("PYTHONPATH", "")]
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, pythonpath)))
     path = tmp_path / "pool_functions.py"
@@ -95,6 +107,17 @@ def test_cpu_budget_without_env_is_positive(monkeypatch):
     assert mpi.cpu_budget() >= 1
 
 
+def test_rank_environment_shares_the_budget(monkeypatch):
+    monkeypatch.setenv("MOSAIC_CPU_BUDGET", "8")
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.delenv("DEAL_II_NUM_THREADS", raising=False)
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "1")
+    env = mpi.rank_environment(4)
+    assert env["OMP_NUM_THREADS"] == env["DEAL_II_NUM_THREADS"] == "2"
+    # Settings of the environment win.
+    assert env["OPENBLAS_NUM_THREADS"] == "1"
+
+
 def test_one_process_runs_here():
     def here(x):
         return x + 1
@@ -109,6 +132,15 @@ def test_pool_runs_on_every_rank_and_returns_rank_0(functions):
     assert mpi.run(functions.size_and_rank, processes=2) == (2, 0)
     # Ranks 0 and 1 contribute 1 * 3 and 2 * 3.
     assert mpi.run(functions.rank_sum, 3, processes=2) == 9
+
+
+@needs_mpi
+def test_gather_by_index_collects_every_rank(functions):
+    expected = 10.0 * np.arange(7)
+    for processes in (1, 3):
+        np.testing.assert_array_equal(
+            mpi.run(functions.gathered_ranks, 7, processes=processes), expected
+        )
 
 
 @needs_mpi

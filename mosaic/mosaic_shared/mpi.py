@@ -20,8 +20,10 @@ may be waiting in a collective call that will never complete. The server
 raises it as a :class:`RuntimeError`, and the next call starts a new pool.
 
 Each solver chooses its number of processes, typically with
-:func:`process_count`. The pool's ranks get ``OMP_NUM_THREADS`` and ``OPENBLAS_NUM_THREADS`` set to
-their share of the CPU budget, unless the environment sets them already.
+:func:`process_count`. The pool's ranks get their share of the CPU budget as
+thread counts, see :func:`rank_environment`. Solvers that run as an MPI
+program of their own can start it with :func:`mpiexec` and the same
+environment.
 """
 
 from __future__ import annotations
@@ -44,6 +46,8 @@ from collections.abc import Callable
 from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 # Seconds the pool may take to start MPI, import the solver's module on every
 # rank and connect.
@@ -95,26 +99,60 @@ def process_count(work: int, min_work_per_process: int) -> int:
     return max(1, min(cpu_budget(), work // min_work_per_process))
 
 
+def gather_by_index(
+    comm: Any, index: np.ndarray, values: np.ndarray, size: int
+) -> np.ndarray:
+    """The array of length ``size`` with ``values`` from every process at ``index``.
+
+    Each process passes the entries it owns, e.g. a gradient on its cells in
+    input cell order. Every process gets the whole array back.
+    """
+    out = np.zeros(size, dtype=np.asarray(values).dtype)
+    for i, v in zip(comm.allgather(index), comm.allgather(values), strict=True):
+        out[i] = v
+    return out
+
+
+def mpiexec(processes: int) -> list[str]:
+    """The command prefix that starts a program on ``processes`` MPI processes."""
+    # The MPI the Python environment was built with comes first, e.g. a conda
+    # environment's, which need not be on PATH.
+    search = os.pathsep.join(
+        [str(Path(sys.executable).parent), os.environ.get("PATH", "")]
+    )
+    launcher = shutil.which("mpiexec", path=search) or shutil.which(
+        "mpirun", path=search
+    )
+    if launcher is None:
+        raise RuntimeError("Neither mpiexec nor mpirun is on PATH.")
+    return [launcher, "-n", str(processes)]
+
+
+def rank_environment(processes: int) -> dict[str, str]:
+    """This process's environment, with thread counts for one of ``processes`` ranks.
+
+    ``OMP_NUM_THREADS``, ``OPENBLAS_NUM_THREADS`` and ``DEAL_II_NUM_THREADS``
+    are set to the rank's share of :func:`cpu_budget`, unless the environment
+    sets them already.
+    """
+    env = dict(os.environ)
+    threads = str(max(1, cpu_budget() // processes))
+    for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "DEAL_II_NUM_THREADS"):
+        env.setdefault(name, threads)
+    return env
+
+
 # ---------------------------------------------------------------------------
 # Server side
 # ---------------------------------------------------------------------------
 
 
 class _Pool:
-    """``mpirun -n processes python -m mosaic_shared.mpi``, connected to rank 0."""
+    """``mpiexec -n processes python -m mosaic_shared.mpi``, connected to rank 0."""
 
     def __init__(self, processes: int) -> None:
         self.processes = processes
-        # The MPI the Python environment was built with comes first, e.g. a
-        # conda environment's, which need not be on PATH.
-        search = os.pathsep.join(
-            [str(Path(sys.executable).parent), os.environ.get("PATH", "")]
-        )
-        mpirun = shutil.which("mpiexec", path=search) or shutil.which(
-            "mpirun", path=search
-        )
-        if mpirun is None:
-            raise RuntimeError("Neither mpiexec nor mpirun is on PATH.")
+        launcher = mpiexec(processes)
 
         self._dir = tempfile.mkdtemp(prefix="mosaic-mpi-")
         path = os.path.join(self._dir, "socket")
@@ -122,14 +160,11 @@ class _Pool:
         listener.bind(path)
         listener.listen(1)
 
-        env = dict(os.environ)
+        env = rank_environment(processes)
         env[_SOCKET_ENV] = path
-        threads = str(max(1, cpu_budget() // processes))
-        env.setdefault("OMP_NUM_THREADS", threads)
-        env.setdefault("OPENBLAS_NUM_THREADS", threads)
         self._output: collections.deque[str] = collections.deque(maxlen=_LOG_TAIL_LINES)
         self._proc = subprocess.Popen(
-            [mpirun, "-n", str(processes), sys.executable, "-m", "mosaic_shared.mpi"],
+            [*launcher, sys.executable, "-m", "mosaic_shared.mpi"],
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
