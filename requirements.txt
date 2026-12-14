@@ -15,7 +15,7 @@ aioitertools==0.13.0
     # via aiobotocore
 aiosignal==1.4.0
     # via aiohttp
-altair==6.3.0
+altair==6.4.0
     # via mosaic-bench
 annotated-doc==0.0.7
     # via
@@ -55,7 +55,7 @@ colorama==0.4.6 ; sys_platform == 'win32'
     # via typer
 cryptography==51.0.1
     # via google-auth
-databricks-sdk==0.172.0
+databricks-sdk==0.175.0
     # via mlflow-skinny
 debugpy==1.8.22
     # via tesseract-core
@@ -65,7 +65,7 @@ fastapi==0.163.1
     # via
     #   mlflow-skinny
     #   tesseract-core
-filelock==4.3.3
+filelock==4.5.3
     # via mosaic-bench
 frozenlist==1.8.0
     # via
@@ -79,11 +79,11 @@ gitdb==4.0.12
     # via gitpython
 gitpython==3.2.1
     # via mlflow-skinny
-google-auth==2.63.3
+google-auth==2.63.5
     # via databricks-sdk
 h11==0.16.0
     # via uvicorn
-idna==3.21
+idna==3.22
     # via
     #   anyio
     #   requests
@@ -141,7 +141,7 @@ multidict==7.2.1
     #   aiobotocore
     #   aiohttp
     #   yarl
-narwhals==2.30.0
+narwhals==2.31.0
     # via altair
 numpy==2.4.6 ; python_full_version < '3.12'
     # via
@@ -163,7 +163,7 @@ numpy==2.5.5 ; python_full_version >= '3.12'
     #   pandas
     #   scipy
     #   tesseract-core
-nvidia-ml-py==13.615.71
+nvidia-ml-py==13.620.70
     # via mosaic-bench
 opentelemetry-api==1.46.1
     # via
@@ -191,13 +191,13 @@ packaging==26.4
     #   tesseract-jax
 pandas==3.1.2
     # via mosaic-bench
-pip==26.3
+pip==26.3.1
     # via tesseract-core
 propcache==0.5.4
     # via
     #   aiohttp
     #   yarl
-protobuf==7.36.2
+protobuf==7.37.0
     # via
     #   databricks-sdk
     #   mlflow-skinny
