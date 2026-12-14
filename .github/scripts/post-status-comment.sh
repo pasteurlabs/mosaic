@@ -31,6 +31,16 @@ if [[ -n "$MD_FILE" ]]; then
   REPORT="$(cat "$MD_FILE")"
 fi
 
+# The report links each experiment to its chart under the placeholder root
+# @DOCS_PREVIEW_URL@ (see the report job in benchmark.yml). Point the links at
+# the preview, and without one keep only their text.
+DOCS_ROOT="${DOCS_PREVIEW_URL:-}"
+if [[ -n "$DOCS_ROOT" ]]; then
+  REPORT="${REPORT//@DOCS_PREVIEW_URL@/${DOCS_ROOT%/}}"
+else
+  REPORT="$(printf '%s' "$REPORT" | sed -E 's/\[([^]]*)\]\(@DOCS_PREVIEW_URL@[^)]*\)/\1/g')"
+fi
+
 MARKER="<!-- mosaic-benchmark-bot -->"
 
 PREVIEW_BANNER=""

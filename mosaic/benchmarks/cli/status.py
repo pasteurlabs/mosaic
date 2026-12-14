@@ -66,6 +66,12 @@ def status(
         help="Name for the --diff-against comparison point in the diff header "
         "(e.g. a prior release tag like 'v0.1.1'). Defaults to 'base'.",
     ),
+    docs_url: str | None = typer.Option(
+        None,
+        "--docs-url",
+        help="Root URL of a rendered docs site. In the --diff-against diff, each "
+        "experiment then links to its chart on the site's results pages.",
+    ),
     output_dir: Path | None = typer.Option(  # noqa: B008
         None,
         "--output-dir",
@@ -124,7 +130,13 @@ def status(
     # ── non-rich formats: skip terminal rendering and emit a snapshot ─────
     if format in ("md", "json"):
         _status_emit_snapshot(
-            problem_list, suite_list, format, diff_against, run_scope, diff_label
+            problem_list,
+            suite_list,
+            format,
+            diff_against,
+            run_scope,
+            diff_label,
+            docs_url,
         )
         return
 
@@ -192,6 +204,12 @@ def compare(
         ...,
         help="Path to the 'after' JSON snapshot (from `mosaic status --format json`).",
     ),
+    docs_url: str | None = typer.Option(
+        None,
+        "--docs-url",
+        help="Root URL of a rendered docs site. Each experiment in the diff then "
+        "links to its chart on the site's results pages.",
+    ),
 ) -> None:
     r"""Compare two status snapshots and print a diff.
 
@@ -222,4 +240,4 @@ def compare(
         raise typer.Exit(code=1) from exc
 
     diff = diff_snapshots(old_snapshot, new_snapshot)
-    typer.echo(render_diff_markdown(diff))
+    typer.echo(render_diff_markdown(diff, docs_url=docs_url))

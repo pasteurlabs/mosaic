@@ -213,6 +213,14 @@ class Cell:
     # status ladder alone hides most of what optimisation PRs actually move.
     # Empty when the suite has no comparable scalar or the solver didn't run.
     metrics: dict[str, float] = field(default_factory=dict)
+    # Per metric, the value past which this cell's status checks fire. Empty
+    # when no check states one (see ``status_checks.with_limit``).
+    limits: dict[str, float] = field(default_factory=dict)
+    # A cost cell's time and memory peaks per sweep value, keyed like
+    # ``POINT_SPECS`` and holding whichever of them were recorded.
+    points: dict[str, dict[str, float]] = field(default_factory=dict)
+    # The GPU and CPU the result ran on, for results that record them.
+    hardware: dict[str, str] = field(default_factory=dict)
     # Documented method-intrinsic cause for an ANOMALY cell (from an
     # ``ANOMALY_EXPLAINED`` exclusion). Shown next to ``reason``; never
     # changes the status or the score.
@@ -232,6 +240,8 @@ class ExperimentRow:
     unused_explanations: dict[str, str] = field(default_factory=dict)
     # Metrics whose shifts this row reports as indicative (Problem.indicative_metrics).
     indicative_metrics: tuple[str, ...] = ()
+    # Name of the swept parameter (e.g. ``"N"``), empty for unswept results.
+    sweep_key: str = ""
 
     @property
     def label(self) -> str:
@@ -300,6 +310,31 @@ def _run_checks(checks: list, summary: Any) -> tuple[str, str] | None:
     return None
 
 
+def _record_limits(
+    checks: list, summary: Any, cell: Cell, metric_of: dict[str, str]
+) -> None:
+    """Store on *cell* the tightest bound that *checks* place on each metric.
+
+    *metric_of* maps the quantity a check bounds (see
+    ``status_checks.with_limit``) to the metric this suite stores it as.
+    """
+    for check in checks:
+        quantity, bound = getattr(check, "limit", (None, None))
+        metric = metric_of.get(quantity)
+        if metric is None:
+            continue
+        try:
+            value = bound(summary)
+        except (AttributeError, TypeError):
+            continue
+        if not _is_finite_number(value):
+            continue
+        prev = cell.limits.get(metric)
+        lower_is_better = METRIC_SPECS[metric][1] == "lower"
+        if prev is None or (value < prev if lower_is_better else value > prev):
+            cell.limits[metric] = float(value)
+
+
 def _median(values: list[float]) -> float:
     vs = sorted(values)
     mid = len(vs) // 2
@@ -357,7 +392,9 @@ def _refine_cost(
                 cells[solver] = Cell(*verdict)
 
 
-def _refine_forward(data: dict, cells: dict[str, Cell], checks: list) -> None:
+def _refine_forward(
+    data: dict, cells: dict[str, Cell], checks: list, error_metric: str = "fwd_error"
+) -> None:
     """Walk ``checks`` against per-solver :class:`ForwardSummary` instances.
 
     Forward results are ``by_solver[solver] = {error, valid}`` (non-swept) or
@@ -365,6 +402,7 @@ def _refine_forward(data: dict, cells: dict[str, Cell], checks: list) -> None:
     :func:`_collect_forward_metrics` reads. Peer medians are formed per sweep
     point across OK solvers, so a solver is compared against its peers at the
     same resolution rather than against a pooled figure. First anomaly wins.
+    ``error_metric`` names the metric the error is stored under.
     """
     from .status_checks import ForwardSummary
 
@@ -422,6 +460,7 @@ def _refine_forward(data: dict, cells: dict[str, Cell], checks: list) -> None:
             n_valid_points=sum(1 for pval in errs if pval in judgeable),
             metrics_by_pval=metrics_per_solver[solver],
         )
+        _record_limits(checks, summary, cells[solver], {"error": error_metric})
         verdict = _run_checks(checks, summary)
         if verdict:
             cells[solver] = Cell(*verdict)
@@ -490,6 +529,9 @@ def _refine_fd_check(data: dict, cells: dict[str, Cell], checks: list) -> None:
             best_cosine=best_cos,
             best_rel_err=best_rel,
             peer_rel_err_median=peer_median,
+        )
+        _record_limits(
+            checks, summary, cells[solver], {"cosine": "cosine", "rel_err": "rel_err"}
         )
         verdict = _run_checks(checks, summary)
         if verdict:
@@ -578,6 +620,7 @@ def _refine_recovery(data: dict, cells: dict[str, Cell], checks: list) -> None:
     peer_median = _median(finals) if len(finals) >= 3 else None
     for solver, summary in summaries.items():
         summary.peer_final_median = peer_median
+        _record_limits(checks, summary, cells[solver], {"final_ratio": "final_ratio"})
         verdict = _run_checks(checks, summary)
         if verdict:
             cells[solver] = Cell(*verdict)
@@ -904,8 +947,10 @@ def _refine_for_suite(
     # The analytic gradient check records an error against a reference per
     # sweep point, the same shape as a forward result, so it takes the same
     # checks.
-    if suite == "forward" or _is_analytic_grad_check(suite, exp_label):
+    if suite == "forward":
         _refine_forward(view, cells, checks)
+    elif _is_analytic_grad_check(suite, exp_label):
+        _refine_forward(view, cells, checks, error_metric="rel_err")
     elif suite == "cost":
         _refine_cost(view, cells, checks, device_class)
     elif suite == "gradient" and exp_label.split("/")[0] in (
@@ -930,18 +975,27 @@ def _refine_for_suite(
 
 
 # Metric name → (relative-change threshold to surface, "lower"|"higher" is
-# better, confidence). Wall-clock ("cost_time_s") is noisy across GitHub-hosted
-# runners (shared-host contention) so it gets a wide threshold and an
-# "indicative" confidence; the deterministic correctness metrics are compared
-# firmly. NOTE: this firm/indicative split assumes every benchmark run uses one
-# GH-hosted hardware class — revisit if that ever stops holding.
+# better, confidence). These correctness metrics are deterministic for a given
+# solver and input, so they're compared firmly unless a row names them in
+# ``indicative_metrics``. Cost cells are compared per sweep point instead (see
+# ``POINT_SPECS``).
 METRIC_SPECS: dict[str, tuple[float, str, str]] = {
     "rel_err": (0.15, "lower", "firm"),
     "cosine": (0.02, "higher", "firm"),
     "final_ratio": (0.15, "lower", "firm"),
     "final_loss": (0.15, "lower", "firm"),
     "fwd_error": (0.15, "lower", "firm"),
-    "cost_time_s": (0.35, "lower", "indicative"),
+}
+
+# Per-sweep-point quantity of a cost cell → (result-record field, relative
+# change to surface, smallest absolute change to surface). Lower is better
+# for all three. Wall-clock varies with the load and model of the shared CI
+# runners, hence the wide threshold. The memory floor stops a few MiB of
+# allocator noise on a small baseline from counting as a large change.
+POINT_SPECS: dict[str, tuple[str, float, float]] = {
+    "time_s": ("mean", 0.35, 0.0),
+    "vram_peak_mib": ("vram_peak_mib", 0.25, 100.0),
+    "ram_peak_mib": ("ram_peak_mib", 0.25, 100.0),
 }
 
 
@@ -951,8 +1005,16 @@ def _store_metric(cell: Cell, key: str, value: float | None) -> None:
         cell.metrics[key] = float(value)
 
 
-def _collect_cost_metrics(data: dict, cells: dict[str, Cell]) -> None:
-    """Store each OK solver's median wall-clock time as ``cost_time_s``."""
+def _is_finite_number(x: Any) -> bool:
+    return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _collect_cost_points(data: dict, cells: dict[str, Cell]) -> None:
+    """Store each OK solver's time and memory peaks at every timed sweep point.
+
+    Failed and skipped points have no time and are left out, since the
+    resource frontier records where a solver stopped.
+    """
     key = "by_N" if "by_N" in data else "by_steps" if "by_steps" in data else None
     top = data.get(key, {}) if key else data.get("by_solver", {})
     if not isinstance(top, dict):
@@ -963,13 +1025,37 @@ def _collect_cost_metrics(data: dict, cells: dict[str, Cell]) -> None:
         vals = top.get(solver, {})
         if not isinstance(vals, dict):
             continue
-        times = [
-            v["mean"]
-            for v in vals.values()
-            if isinstance(v, dict) and math.isfinite(v.get("mean", float("nan")))
-        ]
-        if times:
-            _store_metric(cell, "cost_time_s", _median(times))
+        for value, rec in vals.items():
+            if not isinstance(rec, dict) or not _is_finite_number(rec.get("mean")):
+                continue
+            cell.points[str(value)] = {
+                name: float(rec[src])
+                for name, (src, _, _) in POINT_SPECS.items()
+                if _is_finite_number(rec.get(src))
+            }
+
+
+def _describe_hardware(hw: dict) -> dict[str, str]:
+    """Reduce a hardware record to the GPU and CPU a timing depends on."""
+    out: dict[str, str] = {}
+    gpus = [g for g in hw.get("gpus") or [] if isinstance(g, str)]
+    if gpus:
+        out["gpu"] = "; ".join(gpus)
+    cpu = hw.get("cpu")
+    if isinstance(cpu, str) and cpu:
+        cores = hw.get("cpu_physical_cores")
+        out["cpu"] = f"{cpu} ({cores} cores)" if cores else cpu
+    return out
+
+
+def _collect_hardware(data: dict, cells: dict[str, Cell]) -> None:
+    """Store the machine each solver ran on, for results that record one."""
+    from .hardware import hardware_by_solver
+
+    for solver, hw in hardware_by_solver(data).items():
+        cell = cells.get(solver)
+        if cell is not None and isinstance(hw, dict):
+            cell.hardware = _describe_hardware(hw)
 
 
 def _collect_fd_metrics(data: dict, cells: dict[str, Cell]) -> None:
@@ -1094,14 +1180,14 @@ def _collect_forward_metrics(data: dict, cells: dict[str, Cell]) -> None:
 def _collect_metrics_for_suite(
     suite: str, exp_label: str, data: dict, cells: dict[str, Cell]
 ) -> None:
-    """Populate ``cell.metrics`` with the suite's comparable numeric scalars.
+    """Populate ``cell.metrics`` (a cost cell's ``points``) for the diff.
 
     Runs unconditionally (no threshold needed) so a same-status numeric shift
     is diffable even for problems that configure no anomaly checks.
     """
     view = _v1_to_legacy_view(data) if data.get("schema_version") == 1 else data
     if suite == "cost":
-        _collect_cost_metrics(view, cells)
+        _collect_cost_points(view, cells)
     elif _is_analytic_grad_check(suite, exp_label):
         _collect_analytic_grad_metrics(view, cells)
     elif suite == "gradient" and exp_label.split("/")[0] in (
@@ -1278,9 +1364,12 @@ def _build_row(
     checks = _lookup_check(cfg, suite, exp_label)
     limits = cfg.get_sweep_mode(suite, exp_label) == "limits"
     row.cells = _classify_result(data, solvers, checks, limits=limits)
+    sweep = data.get("sweep")
+    row.sweep_key = str(sweep.get("key") or "") if isinstance(sweep, dict) else ""
     # Capture numeric scalars *before* anomaly refinement downgrades any OK
     # cell — the scalar is worth diffing whether or not it trips a threshold.
     _collect_metrics_for_suite(suite, exp_label, data, row.cells)
+    _collect_hardware(data, row.cells)
     device_class = {s.name: "gpu" if s.uses_gpu else "cpu" for s in cfg.solvers}
     _refine_for_suite(suite, exp_label, data, row.cells, checks, device_class)
     _apply_staleness(
@@ -1393,12 +1482,16 @@ def status_to_dict(st: ProblemStatus) -> dict:
                         "stale": c.stale,
                         "resource_frontier": c.resource_frontier,
                         "metrics": c.metrics,
+                        "limits": c.limits,
+                        "points": c.points,
+                        "hardware": c.hardware,
                         "explanation": c.explanation,
                     }
                     for s, c in r.cells.items()
                 },
                 "unused_explanations": dict(r.unused_explanations),
                 "indicative_metrics": list(r.indicative_metrics),
+                "sweep_key": r.sweep_key,
             }
             for r in st.rows
         ],
@@ -1844,6 +1937,7 @@ def _diff_frontier(
         "solver": solver,
         "from_frontier": old_f,
         "to_frontier": new_f,
+        "base_stale": bool(old_cell.get("stale")),
     }
     old_n = _frontier_num(old_f)
     new_n = _frontier_num(new_f)
@@ -1873,11 +1967,11 @@ def _diff_metrics(
     transition is already reported by the main diff path (comparing numbers
     across a fail↔ok boundary is meaningless and would double-report the
     event). For each metric present in both cells, surfaces a shift when the
-    relative change exceeds that metric's ``METRIC_SPECS`` threshold. Wall-clock
-    (``cost_time_s``) is flagged ``confidence="indicative"`` — noisy across
-    shared CI runners — while deterministic correctness metrics are ``firm``.
-    Metrics named in *indicative* (the row's ``indicative_metrics``) are
-    flagged indicative too.
+    relative change exceeds that metric's ``METRIC_SPECS`` threshold. Metrics
+    named in *indicative* (the row's ``indicative_metrics``) are flagged
+    indicative. Each shift carries the new cell's check limit for the metric,
+    if one is known, so the report can show how far the value is from
+    changing the status.
     """
     if old_cell.get("status") != OK or new_cell.get("status") != OK:
         return
@@ -1885,6 +1979,7 @@ def _diff_metrics(
     new_m = new_cell.get("metrics") or {}
     if not isinstance(old_m, dict) or not isinstance(new_m, dict):
         return
+    limits = new_cell.get("limits") or {}
     for metric, (threshold, better, confidence) in METRIC_SPECS.items():
         if metric not in old_m or metric not in new_m:
             continue
@@ -1914,6 +2009,109 @@ def _diff_metrics(
                 "pct_change": pct,
                 "direction": "regression" if is_regression else "improvement",
                 "confidence": "indicative" if metric in indicative else confidence,
+                "limit": limits.get(metric),
+                "base_stale": bool(old_cell.get("stale")),
+            }
+        )
+
+
+def _point_sort_key(value: str) -> tuple[float, str]:
+    """Order sweep values numerically where they parse, else after them."""
+    try:
+        return (float(value), value)
+    except ValueError:
+        return (math.inf, value)
+
+
+def _diff_points(
+    out: dict,
+    problem: str,
+    label: str,
+    solver: str,
+    sweep_key: str,
+    old_cell: dict,
+    new_cell: dict,
+) -> None:
+    """Record a cost cell's per-sweep-point changes into ``out["point_shifts"]``.
+
+    A cell that is ``ok`` in both snapshots is recorded when the time or a
+    memory peak moves past its ``POINT_SPECS`` threshold at any point. The
+    record holds every point of the sweep, so the reader also sees where
+    nothing changed. Its direction is ``"mixed"`` when flagged points moved
+    both ways.
+    """
+    if old_cell.get("status") != OK or new_cell.get("status") != OK:
+        return
+    new_pts = new_cell.get("points") or {}
+    if not new_pts:
+        return
+    old_pts = old_cell.get("points") or {}
+    if not old_pts:
+        # The base snapshot was written before snapshots carried points.
+        out["base_without_points"].append(
+            {"problem": problem, "label": label, "solver": solver}
+        )
+        return
+    points: list[dict] = []
+    flagged_ratios: list[float] = []
+    for value in sorted(set(old_pts) | set(new_pts), key=_point_sort_key):
+        base = old_pts.get(value) or {}
+        pr = new_pts.get(value) or {}
+        point: dict = {"value": value, "base": base, "pr": pr, "ratio": {}}
+        point["flagged"] = []
+        for quantity, (_, threshold, floor) in POINT_SPECS.items():
+            b, n = base.get(quantity), pr.get(quantity)
+            if not (_is_finite_number(b) and _is_finite_number(n)) or b <= 0:
+                continue
+            ratio = n / b
+            point["ratio"][quantity] = ratio
+            if abs(ratio - 1) >= threshold and abs(n - b) >= floor:
+                point["flagged"].append(quantity)
+                flagged_ratios.append(ratio)
+        points.append(point)
+    if not flagged_ratios:
+        return
+    if all(r < 1 for r in flagged_ratios):
+        direction = "improvement"
+    elif all(r > 1 for r in flagged_ratios):
+        direction = "regression"
+    else:
+        direction = "mixed"
+    old_hw = old_cell.get("hardware") or {}
+    new_hw = new_cell.get("hardware") or {}
+    out["point_shifts"].append(
+        {
+            "problem": problem,
+            "label": label,
+            "solver": solver,
+            "sweep_key": sweep_key,
+            "points": points,
+            "direction": direction,
+            "hardware_changed": bool(old_hw and new_hw and old_hw != new_hw),
+            "base_stale": bool(old_cell.get("stale")),
+        }
+    )
+
+
+def _diff_hardware(
+    out: dict,
+    problem: str,
+    label: str,
+    solver: str,
+    old_cell: dict,
+    new_cell: dict,
+) -> None:
+    """Record a cell whose base and new results ran on different machines."""
+    old_hw = old_cell.get("hardware") or {}
+    new_hw = new_cell.get("hardware") or {}
+    if old_hw and new_hw and old_hw != new_hw:
+        out["hardware_changes"].append(
+            {
+                "problem": problem,
+                "label": label,
+                "solver": solver,
+                "from": old_hw,
+                "to": new_hw,
             }
         )
 
@@ -1940,11 +2138,20 @@ def diff_snapshots(old: dict, new: dict, measured: dict | None = None) -> dict:
     """Compute transitions between two JSON snapshots produced by ``snapshot_to_dict``.
 
     Returns a dict with:
-      regressions  — cells that got worse (higher severity)
-      improvements — cells that got better
-      other        — same-severity transitions (e.g. missing → excl)
-      added_rows   — experiment rows present in new but not old
-      removed_rows — experiment rows present in old but not new
+      regressions   — cells that got worse (higher severity)
+      improvements  — cells that got better
+      other         — same-severity transitions (e.g. missing → excl)
+      base_missing  — transitions from a cell without an old result
+      stale_base    — transitions from an old result that predates the
+                      solver's or the harness's source when the old snapshot
+                      was taken
+      added_rows    — experiment rows present in new but not old
+      removed_rows  — experiment rows present in old but not new
+
+    plus ``metric_shifts``, ``point_shifts`` and ``frontier_shifts`` (each
+    record flagged ``base_stale``), ``hardware_changes``, and
+    ``base_without_points`` for cost cells of an old snapshot that predates
+    per-point data.
 
     ``measured`` optionally scopes the diff to the (problem × solver) cells that
     were actually re-run this PR (``{"problems": [...], "solvers": [...]}``);
@@ -1956,6 +2163,8 @@ def diff_snapshots(old: dict, new: dict, measured: dict | None = None) -> dict:
         "regressions": [],
         "improvements": [],
         "other": [],
+        "base_missing": [],
+        "stale_base": [],
         # Resource-ceiling (OOM / timeout) frontier moves between snapshots,
         # even when both cells stay OK. This is the signal a PR author cares
         # about most for scaling behaviour: did the solver start OOMing at a
@@ -1966,6 +2175,11 @@ def diff_snapshots(old: dict, new: dict, measured: dict | None = None) -> dict:
         # (e.g. gradient rel-error worsened, converged loss improved). The
         # status ladder alone hides these; see ``_diff_metrics``.
         "metric_shifts": [],
+        # Cost cells whose time or memory moved at some sweep point; see
+        # ``_diff_points``.
+        "point_shifts": [],
+        "base_without_points": [],
+        "hardware_changes": [],
         "added_rows": [],
         "removed_rows": [],
         # Snapshot-level score kept under underscored keys so existing callers
@@ -2008,6 +2222,16 @@ def diff_snapshots(old: dict, new: dict, measured: dict | None = None) -> dict:
                     new_cell,
                     frozenset(new_row.get("indicative_metrics", ())),
                 )
+                _diff_points(
+                    out,
+                    problem,
+                    label,
+                    solver,
+                    new_row.get("sweep_key", ""),
+                    old_cell,
+                    new_cell,
+                )
+                _diff_hardware(out, problem, label, solver, old_cell, new_cell)
                 same_status = old_cell["status"] == new_cell["status"]
                 # A same-status change in category (e.g. excluded → excluded
                 # but category moved from not_implemented to categorical) is
@@ -2027,6 +2251,14 @@ def diff_snapshots(old: dict, new: dict, measured: dict | None = None) -> dict:
                     "to_category": new_cell.get("category", ""),
                     "reason": new_cell.get("reason", ""),
                 }
+                # Without a base result, or against one that predates the
+                # current source, a transition says little about the PR.
+                if old_cell["status"] == NOT_RUN:
+                    out["base_missing"].append(rec)
+                    continue
+                if old_cell.get("stale"):
+                    out["stale_base"].append(rec)
+                    continue
                 old_sev = _SEVERITY.get(old_cell["status"], 99)
                 new_sev = _SEVERITY.get(new_cell["status"], 99)
                 if new_sev > old_sev:
@@ -2049,91 +2281,298 @@ _METRIC_LABELS: dict[str, str] = {
     "final_ratio": "final/initial loss ratio",
     "final_loss": "final loss",
     "fwd_error": "forward error",
-    "cost_time_s": "median time",
 }
 
+# Label of each ``POINT_SPECS`` quantity, and the words for its rise and fall.
+_POINT_LABELS: dict[str, tuple[str, str, str]] = {
+    "time_s": ("time", "slower", "faster"),
+    "vram_peak_mib": ("peak VRAM", "higher", "lower"),
+    "ram_peak_mib": ("peak RAM", "higher", "lower"),
+}
 
-def _fmt_metric_value(metric: str, value: float) -> str:
-    """Format a metric scalar: seconds for timing, else compact scientific."""
-    if metric == "cost_time_s":
-        return f"{value:.3g}s"
-    return f"{value:.3g}"
+_DIRECTION_GLYPHS = {"regression": "🔴", "improvement": "🟢"}
 
 
-def _fmt_metric_shift(r: dict) -> str:
-    """One bullet line for a metric shift: glyph, location, from → to (±pct)."""
-    g = "🔴" if r.get("direction") == "regression" else "🟢"
+def _md_loc(problem: str, label: str, docs_url: str | None) -> str:
+    """Problem and experiment of a diff line, linked to the chart if *docs_url*."""
+    loc = f"`{label}`"
+    if docs_url:
+        from .interventions import results_path
+
+        path = results_path(problem, label)
+        if path:
+            loc = f"[{loc}]({docs_url.rstrip('/')}/{path})"
+    return f"`{problem}` · {loc}"
+
+
+def _fmt_metric_shift(r: dict, docs_url: str | None) -> str:
+    """One bullet line for a metric shift: location, from → to (±pct), limit."""
+    g = _DIRECTION_GLYPHS.get(r.get("direction", ""), "⚪")
     metric = r["metric"]
     label = _METRIC_LABELS.get(metric, metric)
-    old_s = _fmt_metric_value(metric, r["from"])
-    new_s = _fmt_metric_value(metric, r["to"])
     pct = r.get("pct_change", 0.0) * 100.0
     sign = "+" if pct >= 0 else ""
-    return (
-        f"- {g} `{r['problem']}` · `{r['label']}` · **{r['solver']}** · "
-        f"{label} {old_s} → {new_s} ({sign}{pct:.0f}%)"
+    line = (
+        f"- {g} {_md_loc(r['problem'], r['label'], docs_url)} · **{r['solver']}** · "
+        f"{label} {r['from']:.3g} → {r['to']:.3g} ({sign}{pct:.0f}%)"
     )
+    limit = r.get("limit")
+    if _is_finite_number(limit):
+        side = (
+            "above" if METRIC_SPECS.get(metric, (0, "lower"))[1] == "lower" else "below"
+        )
+        line += f"; its check flags values {side} {limit:.3g}"
+    return line
 
 
-def _render_metric_shifts(lines: list[str], metric_shifts: list[dict]) -> None:
+def _render_metric_shifts(
+    lines: list[str], metric_shifts: list[dict], docs_url: str | None, level: str
+) -> None:
     """Render numeric-metric shifts, splitting firm from indicative.
 
     Firm (deterministic correctness) metrics go under a headline section.
-    Indicative shifts, timing (shared-runner load, F2 in the reporting audit)
-    and path-dependent optimization results, get labelled sub-sections so
-    neither reads as a hard regression.
+    Indicative shifts, from path-dependent optimization results, get a
+    labelled section so they don't read as a hard regression.
     """
     firm = [r for r in metric_shifts if r.get("confidence") != "indicative"]
     indicative = [r for r in metric_shifts if r.get("confidence") == "indicative"]
-    timing = [r for r in indicative if r["metric"] == "cost_time_s"]
-    path_dependent = [r for r in indicative if r["metric"] != "cost_time_s"]
     if firm:
-        lines.append("### 📊 Metric changes")
+        lines += [f"{level} 📊 Metric changes", ""]
+        lines += [_fmt_metric_shift(r, docs_url) for r in firm]
         lines.append("")
-        for r in firm:
-            lines.append(_fmt_metric_shift(r))
-        lines.append("")
-    if timing:
-        lines.append("### ⏱ Timing (indicative — shared-runner contention)")
-        lines.append("")
-        lines.append(
-            "_Wall-clock varies with CI-runner load, so treat these as "
-            "indicative rather than controlled measurements._"
-        )
-        lines.append("")
-        for r in timing:
-            lines.append(_fmt_metric_shift(r))
-        lines.append("")
-    if path_dependent:
-        lines.append("### 〰 Path-dependent results (indicative)")
-        lines.append("")
-        lines.append(
-            "_These experiments' results depend on the optimizer's path, which "
-            "round-off can change between runs of identical code._"
-        )
-        lines.append("")
-        for r in path_dependent:
-            lines.append(_fmt_metric_shift(r))
+    if indicative:
+        lines += [
+            f"{level} 〰 Path-dependent results (indicative)",
+            "",
+            (
+                "_These experiments' results depend on the optimizer's path, which "
+                "round-off can change between runs of identical code._"
+            ),
+            "",
+        ]
+        lines += [_fmt_metric_shift(r, docs_url) for r in indicative]
         lines.append("")
 
 
-def render_diff_markdown(diff: dict, label: str = "base") -> str:
+def _fmt_ratio(r: float) -> str:
+    if r >= 10:
+        return f"{r:.0f}×"
+    if r >= 0.01:
+        return f"{r:.2f}×"
+    return f"{r:.1g}×"
+
+
+def _fmt_point_value(quantity: str, v: float | None) -> str:
+    """Seconds for a time, MiB or GiB for a memory peak, "—" when absent."""
+    if v is None:
+        return "—"
+    if quantity == "time_s":
+        return f"{v:.3g} s"
+    return f"{v:.0f} MiB" if v < 1024 else f"{v / 1024:.1f} GiB"
+
+
+def _point_summary(r: dict) -> str:
+    """Name the sweep points where each quantity moved, and by how much."""
+    key = r.get("sweep_key") or "sweep value"
+    parts: list[str] = []
+    for quantity, (name, rise, fall) in _POINT_LABELS.items():
+        for word, rose in ((rise, True), (fall, False)):
+            hits = [
+                (p["value"], p["ratio"][quantity])
+                for p in r["points"]
+                if quantity in p["flagged"] and (p["ratio"][quantity] > 1) == rose
+            ]
+            if not hits:
+                continue
+            ratios = sorted(x for _, x in hits)
+            low, high = _fmt_ratio(ratios[0]), _fmt_ratio(ratios[-1])
+            span = low if low == high else f"{low} to {high}"
+            values = ", ".join(v for v, _ in hits)
+            parts.append(f"{name} {word} at {key} = {values} ({span})")
+    return "; ".join(parts)
+
+
+def _point_table(r: dict) -> list[str]:
+    """Every sweep point of a cell, base → PR per quantity, flagged ratios bold."""
+    quantities = [
+        q
+        for q in POINT_SPECS
+        if any(q in p["base"] or q in p["pr"] for p in r["points"])
+    ]
+    header = f"| {r.get('sweep_key') or 'sweep value'} | " + " | ".join(
+        f"{_POINT_LABELS[q][0]}, base → PR" for q in quantities
+    )
+    lines = [header + " |", "|---:|" + "|".join("---:" for _ in quantities) + "|"]
+    for p in r["points"]:
+        cells = []
+        for q in quantities:
+            b, n = p["base"].get(q), p["pr"].get(q)
+            if b is None and n is None:
+                cells.append("")
+                continue
+            text = f"{_fmt_point_value(q, b)} → {_fmt_point_value(q, n)}"
+            if q in p["ratio"]:
+                ratio = _fmt_ratio(p["ratio"][q])
+                text += f" (**{ratio}**)" if q in p["flagged"] else f" ({ratio})"
+            cells.append(text)
+        lines.append(f"| {p['value']} | " + " | ".join(cells) + " |")
+    return lines
+
+
+def _render_point_shifts(
+    lines: list[str],
+    point_shifts: list[dict],
+    base_without_points: list[dict],
+    docs_url: str | None,
+    level: str,
+) -> None:
+    """Render per-sweep-point cost changes, one collapsed table per cell."""
+    if not point_shifts and not base_without_points:
+        return
+    thresholds = "; ".join(
+        f"{_POINT_LABELS[q][0]} ±{threshold:.0%}"
+        + (f" and at least {floor:.0f} MiB" if floor else "")
+        for q, (_, threshold, floor) in POINT_SPECS.items()
+    )
+    lines += [f"{level} ⏱ Cost and memory per sweep point", ""]
+    if point_shifts:
+        lines += [
+            (
+                "_Sweep points where the time or a memory peak moved past its "
+                f"threshold ({thresholds}). Ratios are PR / base. Timings vary with "
+                "the load and the model of the shared CI runners, and memory peaks "
+                "are sampled every 0.5 s, so a large move in a consistent direction "
+                "means more than the exact ratio._"
+            ),
+            "",
+        ]
+    for r in point_shifts:
+        g = _DIRECTION_GLYPHS.get(r["direction"], "⚪")
+        line = (
+            f"- {g} {_md_loc(r['problem'], r['label'], docs_url)} · "
+            f"**{r['solver']}** · {_point_summary(r)}"
+        )
+        if r.get("hardware_changed"):
+            line += "; ran on different hardware than base"
+        # The <details> must not be indented (GFM breaks HTML blocks inside
+        # list items), and the blank line after it ends the HTML block so the
+        # next bullet renders as markdown.
+        lines += [
+            line,
+            "<details><summary>Every sweep point</summary>",
+            "",
+            *_point_table(r),
+            "",
+            "</details>",
+            "",
+        ]
+    if base_without_points:
+        lines += [
+            (
+                f"_{len(base_without_points)} cost cell(s) were not compared per sweep "
+                "point, because the base snapshot predates per-point data._"
+            ),
+            "",
+        ]
+
+
+def _render_frontier_shifts(
+    lines: list[str], frontier_shifts: list[dict], docs_url: str | None, level: str
+) -> None:
+    if not frontier_shifts:
+        return
+    lines += [
+        f"{level} Resource-frontier shifts",
+        "",
+        (
+            "_The size at which a solver first hits a resource ceiling (OOM / "
+            "timeout, or any failure in a limits sweep). "
+            "A smaller frontier means it now fails to scale as far as before._"
+        ),
+        "",
+    ]
+    for r in frontier_shifts:
+        g = _DIRECTION_GLYPHS.get(r.get("direction", "changed"), "⚪")
+        old_f = r.get("from_frontier") or "none"
+        new_f = r.get("to_frontier") or "none"
+        lines.append(
+            f"- {g} {_md_loc(r['problem'], r['label'], docs_url)} · "
+            f"**{r['solver']}** · ceiling {old_f} → {new_f}"
+        )
+    lines.append("")
+
+
+def _render_hardware_changes(lines: list[str], changes: list[dict]) -> None:
+    """List each solver whose base and PR results ran on different machines."""
+    if not changes:
+        return
+    groups: dict[tuple, list[dict]] = {}
+    for c in changes:
+        key = (
+            c["solver"],
+            tuple(sorted(c["from"].items())),
+            tuple(sorted(c["to"].items())),
+        )
+        groups.setdefault(key, []).append(c)
+    lines += [
+        "### Hardware differences",
+        "",
+        (
+            "_These solvers ran on a different machine than their base result, so "
+            "their timings aren't directly comparable._"
+        ),
+        "",
+    ]
+    for (solver, old, new), cells in groups.items():
+        old_hw, new_hw = dict(old), dict(new)
+        moved = "; ".join(
+            f"{name} {old_hw.get(k) or 'none'} → {new_hw.get(k) or 'none'}"
+            for k, name in (("gpu", "GPU"), ("cpu", "CPU"))
+            if old_hw.get(k) != new_hw.get(k)
+        )
+        by_problem: dict[str, list[str]] = {}
+        for c in cells:
+            by_problem.setdefault(c["problem"], []).append(f"`{c['label']}`")
+        where = ", ".join(
+            f"`{problem}` ({', '.join(labels)})"
+            for problem, labels in by_problem.items()
+        )
+        lines.append(f"- **{solver}**: {moved}, in {where}")
+    lines.append("")
+
+
+def render_diff_markdown(
+    diff: dict, label: str = "base", docs_url: str | None = None
+) -> str:
     """Render a snapshot diff as markdown suitable for a PR comment.
 
     ``label`` names the comparison point in the header (e.g. ``"base"`` for a
     PR-vs-main diff, or a prior release tag like ``"v0.1.1"`` for a
-    release-to-release diff).
+    release-to-release diff). With ``docs_url``, the root of a rendered docs
+    site, each experiment links to its chart there.
     """
     lines: list[str] = [f"## Status diff vs {label}", "", _MD_LEGEND, ""]
-    n_reg = len(diff["regressions"])
-    n_imp = len(diff["improvements"])
-    n_oth = len(diff["other"])
-    n_add = len(diff["added_rows"])
-    n_rm = len(diff["removed_rows"])
-    frontier_shifts = diff.get("frontier_shifts", [])
-    n_front = len(frontier_shifts)
+
+    def _fresh(recs: list[dict]) -> list[dict]:
+        return [r for r in recs if not r.get("base_stale")]
+
+    def _stale(recs: list[dict]) -> list[dict]:
+        return [r for r in recs if r.get("base_stale")]
+
     metric_shifts = diff.get("metric_shifts", [])
-    n_metric = len(metric_shifts)
+    point_shifts = diff.get("point_shifts", [])
+    frontier_shifts = diff.get("frontier_shifts", [])
+    base_missing = diff.get("base_missing", [])
+    stale_base = diff.get("stale_base", [])
+    base_without_points = diff.get("base_without_points", [])
+    hardware_changes = diff.get("hardware_changes", [])
+    n_stale = (
+        len(stale_base)
+        + len(_stale(metric_shifts))
+        + len(_stale(point_shifts))
+        + len(_stale(frontier_shifts))
+    )
+    n_missing_failed = sum(1 for r in base_missing if r["to"] == FAILED)
 
     # Score delta header: uses snapshot-level score if present, falls back to
     # None for legacy snapshots where the field is absent.
@@ -2143,35 +2582,51 @@ def render_diff_markdown(diff: dict, label: str = "base") -> str:
         s = snap.get("score")
         return float(s) if isinstance(s, int | float) else None
 
-    # Threaded through diff_snapshots' closure via module-level access to
-    # the raw snapshots is awkward; instead look the scores up from any
-    # embedded hints the caller attached. If absent, leave the header bare.
     old_score = _snap_score(diff.get("_old_snapshot"))
     new_score = _snap_score(diff.get("_new_snapshot"))
+    score_bit = (
+        f"score {format_score(old_score)} → {format_score(new_score)}"
+        if old_score is not None or new_score is not None
+        else ""
+    )
 
-    if n_reg == n_imp == n_oth == n_add == n_rm == n_front == n_metric == 0:
-        if old_score is not None or new_score is not None:
-            lines.append(
-                f"_No status changes._ · score "
-                f"{format_score(old_score)} → {format_score(new_score)}"
-            )
-        else:
-            lines.append("_No status changes._")
-        return "\n".join(lines) + "\n"
+    counts = [
+        (len(_fresh(metric_shifts)), "metric change(s)"),
+        (len(_fresh(point_shifts)), "cost or memory change(s)"),
+        (len(_fresh(frontier_shifts)), "resource-frontier shift(s)"),
+        (len(diff["other"]), "other transition(s)"),
+        (
+            len(base_missing),
+            "cell(s) with no base result"
+            + (f" ({n_missing_failed} failed)" if n_missing_failed else ""),
+        ),
+        (n_stale, "change(s) against stale base results"),
+        (len(hardware_changes), "cell(s) on different hardware than base"),
+        (len(diff["added_rows"]), "new row(s)"),
+        (len(diff["removed_rows"]), "removed row(s)"),
+    ]
+    if (
+        not diff["regressions"]
+        and not diff["improvements"]
+        and not any(n for n, _ in counts)
+    ):
+        lines.append(
+            f"_No status changes._ · {score_bit}"
+            if score_bit
+            else "_No status changes._"
+        )
+        if base_without_points:
+            lines.append("")
+            _render_point_shifts(lines, [], base_without_points, docs_url, "###")
+        return "\n".join(lines).rstrip() + "\n"
 
     header_bits = [
-        f"**{n_reg} regression(s)**",
-        f"**{n_imp} improvement(s)**",
-        f"{n_metric} metric change(s)",
-        f"{n_oth} other transition(s)",
-        f"{n_front} resource-frontier shift(s)",
-        f"{n_add} new row(s)",
-        f"{n_rm} removed row(s)",
+        f"**{len(diff['regressions'])} regression(s)**",
+        f"**{len(diff['improvements'])} improvement(s)**",
+        *(f"{n} {text}" for n, text in counts if n),
     ]
-    if old_score is not None or new_score is not None:
-        header_bits.append(
-            f"score {format_score(old_score)} → {format_score(new_score)}"
-        )
+    if score_bit:
+        header_bits.append(score_bit)
     lines.append(" · ".join(header_bits))
     lines.append("")
 
@@ -2187,53 +2642,52 @@ def render_diff_markdown(diff: dict, label: str = "base") -> str:
             r.get("reason", ""), collapse=(r["to"] == FAILED)
         )
         return (
-            f"- {src}→{dst} `{r['problem']}` · `{r['label']}` · "
+            f"- {src}→{dst} {_md_loc(r['problem'], r['label'], docs_url)} · "
             f"**{r['solver']}**{reason_str}"
         )
 
-    if diff["regressions"]:
-        lines.append("### 🔴 Regressions")
-        lines.append("")
-        for r in diff["regressions"]:
-            lines.append(_fmt_rec(r))
-        lines.append("")
-
-    if diff["improvements"]:
-        lines.append("### 🟢 Improvements")
-        lines.append("")
-        for r in diff["improvements"]:
-            lines.append(_fmt_rec(r))
+    def _transitions(title: str, recs: list[dict], intro: str = "") -> None:
+        if not recs:
+            return
+        lines.extend([title, ""])
+        if intro:
+            lines.extend([intro, ""])
+        lines.extend(_fmt_rec(r) for r in recs)
         lines.append("")
 
-    if metric_shifts:
-        _render_metric_shifts(lines, metric_shifts)
+    def _worst_first(recs: list[dict]) -> list[dict]:
+        return sorted(recs, key=lambda r: -_SEVERITY.get(r["to"], 99))
 
-    if frontier_shifts:
-        lines.append("### Resource-frontier shifts")
-        lines.append("")
-        lines.append(
-            "_The size at which a solver first hits a resource ceiling (OOM / "
-            "timeout, or any failure in a limits sweep). "
-            "A smaller frontier means it now fails to scale as far as before._"
-        )
-        lines.append("")
-        _dir_glyph = {"regression": "🔴", "improvement": "🟢", "changed": "⚪"}
-        for r in frontier_shifts:
-            g = _dir_glyph.get(r.get("direction", "changed"), "⚪")
-            old_f = r.get("from_frontier") or "none"
-            new_f = r.get("to_frontier") or "none"
-            lines.append(
-                f"- {g} `{r['problem']}` · `{r['label']}` · **{r['solver']}** · "
-                f"ceiling {old_f} → {new_f}"
-            )
-        lines.append("")
-
-    if diff["other"]:
-        lines.append("### Other transitions")
-        lines.append("")
-        for r in diff["other"]:
-            lines.append(_fmt_rec(r))
-        lines.append("")
+    _transitions("### 🔴 Regressions", diff["regressions"])
+    _transitions("### 🟢 Improvements", diff["improvements"])
+    _render_metric_shifts(lines, _fresh(metric_shifts), docs_url, "###")
+    _render_point_shifts(
+        lines, _fresh(point_shifts), base_without_points, docs_url, "###"
+    )
+    _render_frontier_shifts(lines, _fresh(frontier_shifts), docs_url, "###")
+    _render_hardware_changes(lines, hardware_changes)
+    _transitions(
+        "### No base result",
+        _worst_first(base_missing),
+        "_The base has no result for these cells, so they show what this run "
+        "measured rather than a change._",
+    )
+    if n_stale:
+        lines += [
+            "### Changes against stale base results",
+            "",
+            (
+                "_The base result of these cells was recorded before the solver's or "
+                "the harness's source changed on the base branch, so a change here "
+                "may come from that earlier change rather than from this one._"
+            ),
+            "",
+        ]
+        _transitions("#### Status changes", _worst_first(stale_base))
+        _render_metric_shifts(lines, _stale(metric_shifts), docs_url, "####")
+        _render_point_shifts(lines, _stale(point_shifts), [], docs_url, "####")
+        _render_frontier_shifts(lines, _stale(frontier_shifts), docs_url, "####")
+    _transitions("### Other transitions", diff["other"])
 
     if diff["added_rows"]:
         lines.append("### Added experiments")
