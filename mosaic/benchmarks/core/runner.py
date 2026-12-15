@@ -70,7 +70,7 @@ from .console import (  # noqa: E402
 )
 from .hardware import record_container_thread_env  # noqa: E402
 from .memory import container_id_from_tesseract, gpu_count  # noqa: E402
-from .resources import container_memory_args  # noqa: E402
+from .resources import container_cpu_args, container_memory_args  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -942,6 +942,7 @@ def run_with_gpu_pool(
     _problem_label = _current_problem or "mosaic"
     _NO_HC = ["--no-healthcheck", "--label", f"mosaic-problem={_problem_label}"]
     _NO_HC.extend(container_memory_args())
+    _NO_HC.extend(container_cpu_args())
 
     # Filter out solvers with no built image.
     missing = [n for n in solver_names if n not in tags]

@@ -75,8 +75,9 @@ interventions:
     tuned: true
     what: >
       The periodic boxes are decomposed with scotch and run under mpirun,
-      one rank per physical core and at least 10,000 cells per rank.
-      Smaller cases run serially, as does the channel.
+      one rank per physical core (at most MOSAIC_CPU_BUDGET if set) and at
+      least 10,000 cells per rank. Smaller cases run serially, as does the
+      channel.
     why:
       ns-2d-periodic:
         consequences: [too-slow]

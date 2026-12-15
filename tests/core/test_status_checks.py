@@ -159,7 +159,7 @@ class TestCheckOutcomeContract(unittest.TestCase):
             name
             for name in dir(status_checks)
             if not name.startswith("_")
-            and name != "normalize"
+            and name not in {"normalize", "with_limit"}
             and callable(getattr(status_checks, name))
             and getattr(getattr(status_checks, name), "__module__", "")
             == status_checks.__name__

@@ -11,12 +11,17 @@ whose directories contain changed files.
 
 Prints ``[]`` if nothing changed.
 
+With ``--ignore-vendored``, changes to a solver's vendored ``mosaic_shared/``
+copy don't count. A ``mosaic_shared`` change rewrites the copy in every solver
+directory, so without the flag it marks every solver as changed.
+
 Usage (in CI):
     git diff --name-only BASE HEAD | python .github/scripts/detect-changed-solvers.py
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -27,6 +32,14 @@ TESSERACTS_DIR = Path("mosaic/tesseracts")
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--ignore-vendored",
+        action="store_true",
+        help="Skip changes under a solver's vendored mosaic_shared/ directory.",
+    )
+    args = parser.parse_args()
+
     diff_files = [line.strip() for line in sys.stdin if line.strip()]
     if not diff_files:
         print("[]")
@@ -43,7 +56,12 @@ def main() -> None:
             with open(meta_path) as f:
                 mosaic_meta = yaml.safe_load(f) or {}
         prefix = f"mosaic/tesseracts/{solver_rel}/"
-        if not any(f.startswith(prefix) for f in diff_files):
+        vendored = f"{prefix}mosaic_shared/"
+        if not any(
+            f.startswith(prefix)
+            and not (args.ignore_vendored and f.startswith(vendored))
+            for f in diff_files
+        ):
             continue
         parts = solver_rel.split("/", 1)
         entry: dict[str, str]

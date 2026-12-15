@@ -2,6 +2,42 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.0] - 2026-12-15
+
+### Features
+
+- *(solver)* Apply forcing, linear drag and snapshots in the OpenFOAM ns-grid solver (#402)
+- *(solver)* FEniCSx tesseract (#407)
+- Tag release images with the version and add get_solver_image (#424)
+- *(solver)* Describe how each solver computes its gradient (#417)
+- *(harness)* Record CPU use and hardware next to every timing (#418)
+- *(harness)* Compare cost and memory per sweep point in the status diff (#434)
+- *(solver)* Run FEniCSx on several MPI processes (#420)
+- *(solver)* Run Firedrake and legacy FEniCS on several MPI processes (#426)
+- *(solver)* Run deal.II on several MPI processes (#427)
+
+### Bug Fixes
+
+- *(harness)* Keep the other solvers' checkpoints when --continue is narrowed (#416)
+- Name the INS.jl and TopOpt.jl images like the other solvers (#423)
+- *(harness)* Time the plateau from the first evaluation (#429)
+
+### Refactor
+
+- Vendor mosaic_shared into every solver directory (#421)
+- Move each solver's benchmark metadata into mosaic.yaml (#422)
+- *(solver)* Record the Firedrake structural tape at the requested density (#428)
+
+### Documentation
+
+- Require gradients to come from the solver library (#414)
+
+### Performance
+
+- *(solver)* Reduce quadrature over-integration on hex meshes (FEniCS, Firedrake) (#404)
+- *(solver)* Use exact quadrature on affine Firedrake hexes (#415)
+- *(harness)* Stop importing JAX and the plotting stack at CLI startup (#397)
+
 ## [0.3.0] - 2026-11-23
 
 ### Features

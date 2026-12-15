@@ -11,6 +11,10 @@ objectives.
 
 CRITICAL import order: firedrake.adjoint must immediately follow firedrake so
 that it can monkey-patch solve/assemble and record operations on the adjoint tape.
+
+Problems with enough degrees of freedom run on several MPI processes (see
+``_DOFS_PER_PROCESS``) through ``mosaic_shared.mpi``. Every function except
+the endpoints and ``_unpack`` runs on every process.
 """
 
 import hashlib
@@ -22,6 +26,7 @@ import meshio
 import numpy as np
 from firedrake import *  # noqa: F403
 from firedrake.adjoint import *  # noqa: F403
+from mosaic_shared import mpi
 from mosaic_shared.problems.thermal_mesh import (
     InputSchema as _CanonicalInputSchema,
 )
@@ -29,6 +34,7 @@ from mosaic_shared.problems.thermal_mesh import (
     OutputSchema as _CanonicalOutputSchema,
 )
 from mosaic_shared.schema_types import make_differentiable
+from mpi4py import MPI
 from pydantic import Field
 from scipy.spatial import cKDTree
 from tesseract_core.runtime import ShapeDType
@@ -84,7 +90,37 @@ def _build_firedrake_mesh(
     dirichlet_mask: np.ndarray,
     neumann_mask: np.ndarray,
 ):
-    """Convert numpy hex mesh arrays to a Firedrake Mesh via GMSH .msh file.
+    """Firedrake Mesh with tagged boundary facets, distributed over the processes.
+
+    Rank 0 writes the GMSH file (see `_write_gmsh`), and Firedrake reads it
+    and distributes the mesh.
+
+    Returns:
+        Tuple (mesh, neumann_offset, active_neumann_tags), see `_write_gmsh`.
+    """
+    comm = MPI.COMM_WORLD
+    msh_path, neumann_offset, active_neumann_tags = comm.bcast(
+        _write_gmsh(pts, cells, dirichlet_mask, neumann_mask)
+        if comm.rank == 0
+        else None,
+        root=0,
+    )
+    try:
+        mesh = Mesh(msh_path, comm=comm)
+    finally:
+        comm.barrier()
+        if comm.rank == 0:
+            os.unlink(msh_path)
+    return mesh, neumann_offset, active_neumann_tags
+
+
+def _write_gmsh(
+    pts: np.ndarray,
+    cells: np.ndarray,
+    dirichlet_mask: np.ndarray,
+    neumann_mask: np.ndarray,
+) -> tuple[str, int, set[int]]:
+    """Write numpy hex mesh arrays to a GMSH .msh file, which the caller deletes.
 
     Tag convention:
         Dirichlet group k → tag k
@@ -162,12 +198,7 @@ def _build_firedrake_mesh(
 
     fd, msh_path = tempfile.mkstemp(suffix=".msh")
     os.close(fd)
-    try:
-        meshio.write(msh_path, mio_mesh, file_format="gmsh22")
-        mesh = Mesh(msh_path)
-    finally:
-        if os.path.exists(msh_path):
-            os.unlink(msh_path)
+    meshio.write(msh_path, mio_mesh, file_format="gmsh22")
 
     # Record which Neumann tags were actually embedded in the mesh so that
     # callers can guard ds(tag) calls.  When the hot-spot stripe is narrower
@@ -179,7 +210,7 @@ def _build_firedrake_mesh(
         if t >= neumann_offset:
             active_neumann_tags.add(t)
 
-    return mesh, neumann_offset, active_neumann_tags
+    return msh_path, neumann_offset, active_neumann_tags
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +223,8 @@ def _cell_reorder_map(
 ) -> np.ndarray:
     """Build Firedrake-cell-index → input-cell-index permutation via centroid matching."""
     input_centroids = pts[input_cells].mean(axis=1)
-    coord_arr = fd_mesh.coordinates.dat.data_ro
+    # With several processes, a cell's nodes can be in the halo.
+    coord_arr = fd_mesh.coordinates.dat.data_ro_with_halos
     cell_node_map = fd_mesh.coordinates.cell_node_map().values
     fd_centroids = coord_arr[cell_node_map].mean(axis=1)
     tree = cKDTree(input_centroids)
@@ -424,9 +456,10 @@ def _replay_heat(
     # back from the solve's output without a second replay.
     J = entry["Chat"]([rho_fn, source_fn])
     T_fd = entry["That"].functional.block_variable.saved_output.dat.data_ro
-    input_to_fd = np.zeros(len(pts), dtype=np.int64)
-    input_to_fd[entry["fd_to_input_nodes"]] = np.arange(len(T_fd))
-    return float(J), T_fd[input_to_fd], entry
+    T_nodes = mpi.gather_by_index(
+        MPI.COMM_WORLD, entry["fd_to_input_nodes"], T_fd, len(pts)
+    )
+    return float(J), T_nodes, entry
 
 
 def _gradient_pair(
@@ -435,11 +468,88 @@ def _gradient_pair(
     """(d/drho, d/dsource) from one adjoint sweep, mapped to input cell order."""
     d_rho, d_source = reduced_functional.derivative(adj_input=adj_input)
     fd_to_input_cells = entry["fd_to_input_cells"]
-    d_rho_input = np.zeros(n_cells)
-    d_rho_input[fd_to_input_cells] = d_rho.dat.data_ro
-    d_source_input = np.zeros(n_cells)
-    d_source_input[fd_to_input_cells] = d_source.dat.data_ro
-    return d_rho_input, d_source_input
+    return tuple(
+        mpi.gather_by_index(MPI.COMM_WORLD, fd_to_input_cells, d.dat.data_ro, n_cells)
+        for d in (d_rho, d_source)
+    )
+
+
+def _objectives(*args: Any) -> tuple[float, np.ndarray]:
+    """Thermal compliance and the temperature at the input nodes.
+
+    ``args`` are those of `_replay_heat`.
+    """
+    J_val, T_nodes, _ = _replay_heat(*args)
+    return J_val, T_nodes
+
+
+def _gradients(
+    target_temp: np.ndarray, cot_compliance: float, cot_id_error: float, *args: Any
+) -> tuple[np.ndarray, np.ndarray]:
+    """Cotangent-weighted gradients w.r.t. rho and source, in input cell order.
+
+    ``args`` are those of `_replay_heat`.
+    """
+    _, _, entry = _replay_heat(*args)
+    n_cells = len(args[0])
+    grad_rho = np.zeros(n_cells)
+    grad_source = np.zeros(n_cells)
+
+    if cot_compliance != 0.0:
+        dC_drho, dC_dsource = _gradient_pair(entry["Chat"], entry, n_cells)
+        grad_rho += dC_drho * cot_compliance
+        grad_source += dC_dsource * cot_compliance
+
+    # mosaic-intervention: nodal-misfit-seed
+    if cot_id_error != 0.0:
+        # I = Σ_nodes (T - T_target)², so the temperature adjoint is seeded
+        # with dI/dT = 2(T - T_target) at the nodes that have a target value.
+        fd_to_input_nodes = entry["fd_to_input_nodes"]
+        has_target = fd_to_input_nodes < len(target_temp)
+        T_fd = entry["That"].functional.block_variable.saved_output.dat.data_ro
+        dI_dT = Cofunction(entry["V"].dual())
+        dI_dT.dat.data[has_target] = 2.0 * (
+            T_fd[has_target] - target_temp[fd_to_input_nodes[has_target]]
+        )
+        dI_drho, dI_dsource = _gradient_pair(entry["That"], entry, n_cells, dI_dT)
+        grad_rho += dI_drho * cot_id_error
+        grad_source += dI_dsource * cot_id_error
+    # mosaic-intervention-end: nodal-misfit-seed
+
+    return grad_rho, grad_source
+
+
+# Fewest degrees of freedom per MPI process (record: mpi-processes). Smaller
+# problems run in one process, in the server.
+_DOFS_PER_PROCESS = 10_000
+
+
+def _processes(args: tuple[Any, ...]) -> int:
+    """MPI processes for the mesh in ``args`` (as returned by `_unpack`)."""
+    return mpi.process_count(len(args[2]), _DOFS_PER_PROCESS)
+
+
+def _unpack(inputs: InputSchema) -> tuple[Any, ...]:
+    """The arguments of `_replay_heat`, from the padded inputs."""
+    hm = inputs.hex_mesh
+    pts = np.asarray(hm.points[: hm.n_points], dtype=np.float64)
+    cells = np.asarray(hm.faces[: hm.n_faces], dtype=np.int64)
+    rho_values = np.asarray(inputs.rho[: hm.n_faces], dtype=np.float64)
+    source_values = np.asarray(inputs.source[: hm.n_faces], dtype=np.float64)
+
+    bc = inputs.boundary_conditions
+    dm = np.asarray(bc.dirichlet.mask if bc.dirichlet else [])
+    dv = np.asarray(
+        bc.dirichlet.values
+        if bc.dirichlet and bc.dirichlet.values is not None
+        else np.zeros((0, 1)),
+        dtype=np.float64,
+    )
+    vm = np.asarray(bc.neumann.mask if bc.neumann else [])
+    vv = np.asarray(
+        bc.neumann.values if bc.neumann else np.zeros((0, 1)), dtype=np.float64
+    )
+    return (rho_values, source_values, pts, cells, dm, dv, vm, vv)
 
 
 # ---------------------------------------------------------------------------
@@ -464,6 +574,9 @@ def _transient_heat(
     cot_id_error: float = 0.0,
 ) -> tuple[float, float, np.ndarray, np.ndarray]:
     """Backward Euler from the initial temperature; returns (C, I, dL/drho, dL/dsource).
+
+    Runs in the server process, like every mesh below the MPI floor
+    (``_DOFS_PER_PROCESS``); thermal-transient's meshes stay well under it.
 
     Solves ``steps`` steps of size ``dt`` of dT/dt = div(k(rho) grad T) + f with the
     thermal-mesh boundary conditions:
@@ -609,45 +722,16 @@ def apply(inputs: InputSchema) -> OutputSchema:
     Returns:
         OutputSchema with thermal_compliance (scalar) and identification_error (scalar).
     """
-    hm = inputs.hex_mesh
-    pts = np.asarray(hm.points[: hm.n_points], dtype=np.float64)
-    cells = np.asarray(hm.faces[: hm.n_faces], dtype=np.int64)
-    rho_values = np.asarray(inputs.rho[: hm.n_faces], dtype=np.float64)
-    source_values = np.asarray(inputs.source[: hm.n_faces], dtype=np.float64)
-    target_temp = np.asarray(inputs.target_temperature, dtype=np.float64)
-
-    bc = inputs.boundary_conditions
-    dm = np.asarray(bc.dirichlet.mask if bc.dirichlet else [])
-    dv = np.asarray(
-        bc.dirichlet.values
-        if bc.dirichlet and bc.dirichlet.values is not None
-        else np.zeros((0, 1)),
-        dtype=np.float64,
-    )
-    vm = np.asarray(bc.neumann.mask if bc.neumann else [])
-    vv = np.asarray(
-        bc.neumann.values if bc.neumann else np.zeros((0, 1)), dtype=np.float64
-    )
-
     if inputs.transient is not None:
-        C, I_val, _, _ = _transient_heat(inputs, pts, cells, dm, dv, vm, vv)
+        C, I_val, _, _ = _transient_heat(inputs, *_unpack(inputs)[2:])
         return OutputSchema(
             thermal_compliance=np.float32(C), identification_error=np.float32(I_val)
         )
 
-    J_val, T_nodes, _ = _replay_heat(
-        rho_values,
-        source_values,
-        pts,
-        cells,
-        dm,
-        dv,
-        vm,
-        vv,
-        k_max=inputs.k_max,
-        p_exp=inputs.p_exp,
-    )
+    args = (*_unpack(inputs), inputs.k_max, inputs.p_exp)
+    J_val, T_nodes = mpi.run(_objectives, *args, processes=_processes(args))
 
+    target_temp = np.asarray(inputs.target_temperature, dtype=np.float64)
     n = min(len(T_nodes), len(target_temp))
     id_error = np.float32(np.sum((T_nodes[:n] - target_temp[:n]) ** 2))
 
@@ -684,91 +768,38 @@ def vector_jacobian_product(
     if not (want_rho or want_source):
         return {}
 
-    hm = inputs.hex_mesh
-    pts = np.asarray(hm.points[: hm.n_points], dtype=np.float64)
-    cells = np.asarray(hm.faces[: hm.n_faces], dtype=np.int64)
-    rho_values = np.asarray(inputs.rho[: hm.n_faces], dtype=np.float64)
-    source_values = np.asarray(inputs.source[: hm.n_faces], dtype=np.float64)
-
-    bc = inputs.boundary_conditions
-    dm = np.asarray(bc.dirichlet.mask if bc.dirichlet else [])
-    dv = np.asarray(
-        bc.dirichlet.values
-        if bc.dirichlet and bc.dirichlet.values is not None
-        else np.zeros((0, 1)),
-        dtype=np.float64,
-    )
-    vm = np.asarray(bc.neumann.mask if bc.neumann else [])
-    vv = np.asarray(
-        bc.neumann.values if bc.neumann else np.zeros((0, 1)), dtype=np.float64
-    )
-
     if inputs.transient is not None:
+        n_cells = inputs.hex_mesh.n_faces
         _, _, d_rho, d_source = _transient_heat(
             inputs,
-            pts,
-            cells,
-            dm,
-            dv,
-            vm,
-            vv,
+            *_unpack(inputs)[2:],
             cot_compliance=float(cotangent_vector.get("thermal_compliance", 0.0)),
             cot_id_error=float(cotangent_vector.get("identification_error", 0.0)),
         )
         result: dict[str, Any] = {}
         if want_rho:
             result["rho"] = np.zeros(len(np.asarray(inputs.rho)), dtype=np.float32)
-            result["rho"][: hm.n_faces] = d_rho.astype(np.float32)
+            result["rho"][:n_cells] = d_rho.astype(np.float32)
         if want_source:
             # A source shorter than the cell count has no entries for the rest of the
             # cells (the forward reads them as zero), so only its own length is returned.
             n_src = len(np.asarray(inputs.source))
-            n_copy = min(hm.n_faces, n_src)
+            n_copy = min(n_cells, n_src)
             result["source"] = np.zeros(n_src, dtype=np.float32)
             result["source"][:n_copy] = d_source[:n_copy].astype(np.float32)
         return result
 
-    _, _, entry = _replay_heat(
-        rho_values,
-        source_values,
-        pts,
-        cells,
-        dm,
-        dv,
-        vm,
-        vv,
-        k_max=inputs.k_max,
-        p_exp=inputs.p_exp,
+    args = (*_unpack(inputs), inputs.k_max, inputs.p_exp)
+    grad_rho, grad_source = mpi.run(
+        _gradients,
+        np.asarray(inputs.target_temperature, dtype=np.float64),
+        float(cotangent_vector.get("thermal_compliance", 0.0)),
+        float(cotangent_vector.get("identification_error", 0.0)),
+        *args,
+        processes=_processes(args),
     )
 
-    n_cells = hm.n_faces
-    grad_rho = np.zeros(n_cells)
-    grad_source = np.zeros(n_cells)
-
-    cot_compliance = float(cotangent_vector.get("thermal_compliance", 0.0))
-    if cot_compliance != 0.0:
-        dC_drho, dC_dsource = _gradient_pair(entry["Chat"], entry, n_cells)
-        grad_rho += dC_drho * cot_compliance
-        grad_source += dC_dsource * cot_compliance
-
-    # mosaic-intervention: nodal-misfit-seed
-    cot_id_error = float(cotangent_vector.get("identification_error", 0.0))
-    if cot_id_error != 0.0:
-        # I = Σ_nodes (T - T_target)², so the temperature adjoint is seeded
-        # with dI/dT = 2(T - T_target) at the nodes that have a target value.
-        T_tgt = np.asarray(inputs.target_temperature, dtype=np.float64)
-        fd_to_input_nodes = entry["fd_to_input_nodes"]
-        has_target = fd_to_input_nodes < len(T_tgt)
-        T_fd = entry["That"].functional.block_variable.saved_output.dat.data_ro
-        dI_dT = Cofunction(entry["V"].dual())
-        dI_dT.dat.data[has_target] = 2.0 * (
-            T_fd[has_target] - T_tgt[fd_to_input_nodes[has_target]]
-        )
-        dI_drho, dI_dsource = _gradient_pair(entry["That"], entry, n_cells, dI_dT)
-        grad_rho += dI_drho * cot_id_error
-        grad_source += dI_dsource * cot_id_error
-    # mosaic-intervention-end: nodal-misfit-seed
-
+    n_cells = inputs.hex_mesh.n_faces
     result: dict[str, Any] = {}
     if want_rho:
         result["rho"] = np.zeros(len(np.asarray(inputs.rho)), dtype=np.float32)

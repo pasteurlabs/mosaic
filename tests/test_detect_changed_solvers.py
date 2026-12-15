@@ -16,9 +16,9 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / ".github" / "scripts" / "detect-changed-solvers.py"
 
 
-def _detect(*paths: str) -> list[tuple[str, str]]:
+def _detect(*paths: str, flags: tuple[str, ...] = ()) -> list[tuple[str, str]]:
     out = subprocess.run(
-        [sys.executable, str(SCRIPT)],
+        [sys.executable, str(SCRIPT), *flags],
         input="\n".join(paths),
         capture_output=True,
         text=True,
@@ -55,3 +55,17 @@ def _detect(*paths: str) -> list[tuple[str, str]]:
 )
 def test_detects_solvers_from_changed_paths(paths, expected):
     assert _detect(*paths) == expected
+
+
+def test_ignore_vendored_skips_mosaic_shared_copies():
+    vendored = [
+        "mosaic/mosaic_shared/mpi.py",
+        "mosaic/tesseracts/thermal-mesh/fenics-heat/mosaic_shared/mpi.py",
+        "mosaic/tesseracts/navier-stokes-grid/xlb/mosaic_shared/mpi.py",
+    ]
+    assert _detect(*vendored, flags=("--ignore-vendored",)) == []
+    assert _detect(
+        *vendored,
+        "mosaic/tesseracts/navier-stokes-grid/xlb/tesseract_api.py",
+        flags=("--ignore-vendored",),
+    ) == [("navier-stokes-grid", "xlb")]

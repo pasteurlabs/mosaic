@@ -739,7 +739,9 @@ def _leaderboard_block(
     lines += [":::", ":::"]
     exp_suite, exp_key = experiment.split("/", 1)
     anchor = (
-        _exp_anchor(exp_suite, exp_key) if exp_key in shown else f"suite-{exp_suite}"
+        views.iv.results_anchor(exp_suite, exp_key)
+        if exp_key in shown
+        else f"suite-{exp_suite}"
     )
     lines += ["", f"*From [{_exp_label(exp_key)}](#{anchor}).*", ""]
     return lines
@@ -805,13 +807,6 @@ def _effort_block(problem: str, setup: str) -> list[str]:
 def setup_page(setup: str) -> str:
     """The results page of ``setup``, relative to docs/results/."""
     return f"{setup}.qmd"
-
-
-def _exp_anchor(suite: str, experiment: str) -> str:
-    """Stable heading id for an experiment, shared by the setup page and the
-    Results overview explorer (e.g. ``exp-forward-agreement-tgv``)."""
-    key = experiment.replace("/", "-").replace("_", "-") or "overview"
-    return f"exp-{suite}-{key}"
 
 
 def _exp_label(experiment: str) -> str:
@@ -1210,7 +1205,10 @@ def generate_qmd_for_setup(
                 plot_desc = _plot_description(problem, suite, exp_dir_name)
                 params_path = RESULTS_DIR / problem / suite / experiment / "params.json"
 
-                lines += [f"### {exp_label} {{#{_exp_anchor(suite, experiment)}}}", ""]
+                lines += [
+                    f"### {exp_label} {{#{views.iv.results_anchor(suite, experiment)}}}",
+                    "",
+                ]
                 if short_desc:
                     lines += [short_desc, ""]
                 if plot_desc:
@@ -1358,7 +1356,7 @@ def render_explorer(tree: dict) -> str:
         if experiment:
             title = _exp_label(experiment)
             short = _experiment_description(problem, suite, exp_dir)
-            anchor = _exp_anchor(suite, experiment)
+            anchor = views.iv.results_anchor(suite, experiment)
         else:
             title = f"{slabel} overview"
             short = ""

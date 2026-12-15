@@ -5,6 +5,11 @@
 //
 // Usage:
 //   struct_solver input.json
+//   mpirun -n P struct_solver --serve
+//
+// The mesh is a parallel::shared::Triangulation, so every process holds all
+// cells and assembles the ones it owns. The system is solved with MUMPS
+// through PETSc.
 //
 // Reads:
 //   input.json         — mesh dimensions, material params, BC masks
@@ -15,6 +20,8 @@
 
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
+#include <deal.II/base/index_set.h>
+#include <deal.II/base/mpi.h>
 #include <deal.II/base/tensor.h>
 #include <deal.II/base/symmetric_tensor.h>
 
@@ -26,14 +33,17 @@
 #include <deal.II/fe/fe_values.h>
 #include <deal.II/fe/mapping_q1.h>
 
-#include <deal.II/grid/tria.h>
+#include <deal.II/distributed/shared_tria.h>
 #include <deal.II/grid/grid_generator.h>
 
+#include <deal.II/lac/affine_constraints.h>
 #include <deal.II/lac/vector.h>
 #include <deal.II/lac/full_matrix.h>
-#include <deal.II/lac/sparse_matrix.h>
 #include <deal.II/lac/dynamic_sparsity_pattern.h>
-#include <deal.II/lac/sparse_direct.h>
+#include <deal.II/lac/petsc_solver.h>
+#include <deal.II/lac/petsc_sparse_matrix.h>
+#include <deal.II/lac/petsc_vector.h>
+#include <deal.II/lac/sparsity_tools.h>
 
 #include <deal.II/numerics/vector_tools.h>
 #include <deal.II/numerics/matrix_tools.h>
@@ -49,6 +59,8 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <chrono>
+#include <thread>
 
 #if __has_include(<nlohmann/json.hpp>)
 #  include <nlohmann/json.hpp>
@@ -187,14 +199,17 @@ private:
   std::string output_dir_;
 
   // deal.II objects
-  Triangulation<3>     triangulation;
-  FESystem<3>          fe;
-  DoFHandler<3>        dof_handler;
-  SparsityPattern      sparsity_pattern;
-  SparseMatrix<double> system_matrix;
-  Vector<double>       solution;
-  Vector<double>       system_rhs;          // modified by apply_boundary_values
-  Vector<double>       system_rhs_original; // before BC modification (for compliance)
+  MPI_Comm                           mpi_communicator;
+  parallel::shared::Triangulation<3> triangulation;
+  FESystem<3>                        fe;
+  DoFHandler<3>                      dof_handler;
+  IndexSet                           locally_owned_dofs;
+  IndexSet                           locally_relevant_dofs;
+  AffineConstraints<double>          constraints;  // Dirichlet BCs
+  PETScWrappers::MPI::SparseMatrix   system_matrix;
+  PETScWrappers::MPI::Vector         solution;
+  PETScWrappers::MPI::Vector         system_rhs;   // with the Dirichlet BCs
+  PETScWrappers::MPI::Vector         load_vector;  // F, for the compliance
 
   // Per-cell density
   std::vector<float>  rho;
@@ -204,7 +219,9 @@ private:
 };
 
 StructSolver::StructSolver(const std::string &input_json_path)
-  : fe(FE_Q<3>(1), 3)
+  : mpi_communicator(MPI_COMM_WORLD)
+  , triangulation(mpi_communicator)
+  , fe(FE_Q<3>(1), 3)
   , dof_handler(triangulation)
 {
   // Determine output directory
@@ -259,14 +276,12 @@ void StructSolver::setup_system()
     /*colorize=*/true);
 
   dof_handler.distribute_dofs(fe);
+  locally_owned_dofs    = dof_handler.locally_owned_dofs();
+  locally_relevant_dofs = DoFTools::extract_locally_relevant_dofs(dof_handler);
 
-  DynamicSparsityPattern dsp(dof_handler.n_dofs());
-  DoFTools::make_sparsity_pattern(dof_handler, dsp);
-  sparsity_pattern.copy_from(dsp);
-
-  system_matrix.reinit(sparsity_pattern);
-  solution.reinit(dof_handler.n_dofs());
-  system_rhs.reinit(dof_handler.n_dofs());
+  solution.reinit(locally_owned_dofs, mpi_communicator);
+  system_rhs.reinit(locally_owned_dofs, mpi_communicator);
+  load_vector.reinit(locally_owned_dofs, mpi_communicator);
 }
 
 void StructSolver::assemble_system()
@@ -293,6 +308,34 @@ void StructSolver::assemble_system()
   std::vector<Point<3>> node_pts = hex_mesh_node_pts(nx, ny, nz, Lx, Ly, Lz);
   auto dir_g2bid = groups_to_boundary_ids(
     dirichlet_mask, node_pts, Lx, Ly, Lz);
+
+  // Dirichlet BCs as constraints, which the assembly applies.
+  constraints.clear();
+  constraints.reinit(locally_owned_dofs, locally_relevant_dofs);
+  for (auto &kv : dir_g2bid) {
+    int g = kv.first;
+    types::boundary_id bid = kv.second;
+    double vals[3] = {0.0, 0.0, 0.0};
+    if ((g-1) < (int)dirichlet_values.size()) {
+      const auto &dv = dirichlet_values[g-1];
+      if (dv.size() >= 3) { vals[0]=dv[0]; vals[1]=dv[1]; vals[2]=dv[2]; }
+    }
+    for (int comp = 0; comp < 3; ++comp) {
+      ComponentMask cmask(3, false);
+      cmask.set(comp, true);
+      Functions::ConstantFunction<3> bcfn(vals[comp], 3);
+      VectorTools::interpolate_boundary_values(
+        dof_handler, bid, bcfn, constraints, cmask);
+    }
+  }
+  constraints.close();
+
+  DynamicSparsityPattern dsp(locally_relevant_dofs);
+  DoFTools::make_sparsity_pattern(dof_handler, dsp, constraints, false);
+  SparsityTools::distribute_sparsity_pattern(
+    dsp, locally_owned_dofs, mpi_communicator, locally_relevant_dofs);
+  system_matrix.reinit(
+    locally_owned_dofs, locally_owned_dofs, dsp, mpi_communicator);
 
   // Neumann BCs: use bounding-box matching instead of face boundary_ids.
   // This correctly handles both full-face and sub-face (corner-patch) loads.
@@ -343,8 +386,14 @@ void StructSolver::assemble_system()
     }
   }
 
+  // Every process iterates over all cells, so cell_idx is the input cell
+  // index, and assembles the ones it owns.
   unsigned int cell_idx = 0;
   for (const auto &cell : dof_handler.active_cell_iterators()) {
+    if (!cell->is_locally_owned()) {
+      ++cell_idx;
+      continue;
+    }
     cell_K = 0;
     cell_f = 0;
     fev.reinit(cell);
@@ -418,51 +467,32 @@ void StructSolver::assemble_system()
     }
 
     cell->get_dof_indices(ldof);
-    for (unsigned int i = 0; i < dpc; ++i) {
-      system_rhs(ldof[i]) += cell_f(i);
-      for (unsigned int j = 0; j < dpc; ++j)
-        system_matrix.add(ldof[i], ldof[j], cell_K(i, j));
-    }
+    constraints.distribute_local_to_global(
+      cell_K, cell_f, ldof, system_matrix, system_rhs);
+    load_vector.add(ldof, cell_f);
     ++cell_idx;
   }
 
-  // Save clean RHS (before BC modification) for compliance computation
-  system_rhs_original = system_rhs;
-
-  // Dirichlet BCs via VectorTools
-  std::map<types::global_dof_index, double> bvals;
-  for (auto &kv : dir_g2bid) {
-    int g = kv.first;
-    types::boundary_id bid = kv.second;
-    double vals[3] = {0.0, 0.0, 0.0};
-    if ((g-1) < (int)dirichlet_values.size()) {
-      const auto &dv = dirichlet_values[g-1];
-      if (dv.size() >= 3) { vals[0]=dv[0]; vals[1]=dv[1]; vals[2]=dv[2]; }
-    }
-    for (int comp = 0; comp < 3; ++comp) {
-      ComponentMask cmask(3, false);
-      cmask.set(comp, true);
-      Functions::ConstantFunction<3> bcfn(vals[comp], 3);
-      VectorTools::interpolate_boundary_values(
-        dof_handler, bid, bcfn, bvals, cmask);
-    }
-  }
-  MatrixTools::apply_boundary_values(
-    bvals, system_matrix, solution, system_rhs);
+  system_matrix.compress(VectorOperation::add);
+  system_rhs.compress(VectorOperation::add);
+  load_vector.compress(VectorOperation::add);
 }
 
 void StructSolver::solve_system()
 {
-  SparseDirectUMFPACK direct;
-  direct.initialize(system_matrix);
-  direct.vmult(solution, system_rhs);
+  SolverControl solver_control;
+  PETScWrappers::SparseDirectMUMPS direct(solver_control);
+  direct.solve(system_matrix, solution, system_rhs);
+  constraints.distribute(solution);
 
-  // Compliance C = F^T U  (using the original RHS before BC modification)
-  compliance = system_rhs_original * solution;
+  // Compliance C = F^T U
+  compliance = load_vector * solution;
 }
 
 void StructSolver::write_outputs()
 {
+  if (Utilities::MPI::this_mpi_process(mpi_communicator) != 0)
+    return;
   std::ofstream f(output_dir_ + "/compliance.txt");
   f << std::scientific << std::setprecision(15) << compliance << "\n";
 }
@@ -479,26 +509,63 @@ void StructSolver::run()
 // main
 // ---------------------------------------------------------------------------
 
-// With --serve, the binary reads one input.json path per line from stdin and
-// answers each with a line "ok" or "error: <message>" on stdout, so one process
-// serves every request of a tesseract.
+// Blocks until rank 0 enters the same call. Ranks that wait for the next
+// request poll and sleep, since blocking MPI calls busy-wait.
+static void wait_for_rank_0(MPI_Comm comm)
+{
+  MPI_Request request;
+  MPI_Ibarrier(comm, &request);
+  if (Utilities::MPI::this_mpi_process(comm) == 0) {
+    MPI_Wait(&request, MPI_STATUS_IGNORE);
+    return;
+  }
+  int done = 0;
+  while (!done) {
+    MPI_Test(&request, &done, MPI_STATUS_IGNORE);
+    if (!done)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
+// With --serve, rank 0 reads one input.json path per line from stdin and
+// answers each with a line "ok" or "error: <message>" on stdout, so one set of
+// processes serves every request of a tesseract. With several processes, an
+// error ends them all, since the others may be waiting in a collective call.
 int main(int argc, char *argv[])
 {
+  // invalid_unsigned_int splits the cores among the processes on the machine.
+  Utilities::MPI::MPI_InitFinalize mpi(argc, argv, numbers::invalid_unsigned_int);
+  const MPI_Comm comm = MPI_COMM_WORLD;
+  const bool root = Utilities::MPI::this_mpi_process(comm) == 0;
   if (argc < 2) {
     std::cerr << "Usage: struct_solver input.json | --serve\n";
     return 1;
   }
   if (std::string(argv[1]) == "--serve") {
-    std::string path;
-    while (std::getline(std::cin, path)) {
+    while (true) {
+      std::string path;
+      bool have_request = false;
+      if (root)
+        have_request = static_cast<bool>(std::getline(std::cin, path));
+      wait_for_rank_0(comm);
+      have_request = Utilities::MPI::broadcast(comm, have_request, 0);
+      if (!have_request)
+        break;
+      path = Utilities::MPI::broadcast(comm, path, 0);
       try {
         StructSolver solver(path);
         solver.run();
-        std::cout << "ok" << std::endl;
+        if (root)
+          std::cout << "ok" << std::endl;
       } catch (const std::exception &e) {
         std::string msg = e.what();
         std::replace(msg.begin(), msg.end(), '\n', ' ');
-        std::cout << "error: " << msg << std::endl;
+        if (root)
+          std::cout << "error: " << msg << std::endl;
+        else
+          std::cerr << "error: " << msg << std::endl;
+        if (Utilities::MPI::n_mpi_processes(comm) > 1)
+          MPI_Abort(comm, 1);
       }
     }
     return 0;
