@@ -14,7 +14,8 @@ that it can monkey-patch solve/assemble and record operations on the adjoint tap
 
 Problems with enough degrees of freedom run on several MPI processes (see
 ``_DOFS_PER_PROCESS``) through ``mosaic_shared.mpi``. Every function except
-the endpoints and ``_unpack`` runs on every process.
+the endpoints, ``_unpack`` and ``_transient_heat`` (always in the server
+process) runs on every process.
 """
 
 import hashlib
@@ -575,8 +576,9 @@ def _transient_heat(
 ) -> tuple[float, float, np.ndarray, np.ndarray]:
     """Backward Euler from the initial temperature; returns (C, I, dL/drho, dL/dsource).
 
-    Runs in the server process, like every mesh below the MPI floor
-    (``_DOFS_PER_PROCESS``); thermal-transient's meshes stay well under it.
+    Always runs in the server process, at any mesh size: thermal-transient's
+    largest mesh (nx = 64, 4,290 nodes) is below the 20,000 nodes at which the
+    steady solve uses MPI.
 
     Solves ``steps`` steps of size ``dt`` of dT/dt = div(k(rho) grad T) + f with the
     thermal-mesh boundary conditions:

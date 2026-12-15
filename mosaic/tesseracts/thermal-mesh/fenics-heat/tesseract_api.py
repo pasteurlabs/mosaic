@@ -13,7 +13,8 @@ it can monkey-patch solve/assemble and record operations on the adjoint tape.
 
 Problems with enough degrees of freedom run on several MPI processes (see
 ``_DOFS_PER_PROCESS``) through ``mosaic_shared.mpi``. Every function except
-the endpoints and ``_unpack`` runs on every process.
+the endpoints, ``_unpack`` and ``_transient_heat`` (always in the server
+process) runs on every process.
 """
 
 import contextlib
@@ -681,8 +682,9 @@ def _transient_heat(
         (T_{n+1} - T_n, v) + dt (k(rho) grad T_{n+1}, grad v) = dt (f, v) + dt (q_n, v)_{Gamma_N}
 
     with the compliance and the identification error of the final temperature.
-    It runs in the server process, like every mesh below the MPI floor
-    (``_DOFS_PER_PROCESS``); thermal-transient's meshes stay well under it.
+    Always runs in the server process, at any mesh size: thermal-transient's
+    largest mesh (nx = 64, 4,290 nodes) is below the 20,000 nodes at which the
+    steady solve uses MPI.
     Legacy dolfin-adjoint keeps every step on its tape (it has no checkpointing). The
     matrix is factorised once. The tape is recorded only when a gradient is asked for
     (L = c_C C + c_I I).

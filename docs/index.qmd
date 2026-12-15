@@ -154,7 +154,7 @@ Problem
 : The benchmark package selected with `mosaic run -p`, which registers experiments and their settings. There are five: `ns-grid`, `ns-3d-grid`, `structural-mesh`, `thermal-mesh` and `thermal-transient`. Both Navier–Stokes problems use the `navier-stokes-grid` domain, and both heat problems use the `thermal-mesh` domain. You only need this term to run the benchmark or contribute to it.
 
 Setup
-: A problem statement that results are reported for, such as channel flow past a cylinder. There are six, shown [above](#setups). A problem can have several setups, and every experiment belongs to exactly one. Checks, effort and deviations are reported per setup.
+: A problem statement that results are reported for, such as channel flow past a cylinder. There are seven, shown [above](#setups). A problem can have several setups, and every experiment belongs to exactly one. Checks, effort and deviations are reported per setup.
 
 Solver
 : One Tesseract under a domain directory, wrapping one library. A solver can serve several problems and setups. The `navier-stokes-grid` solvers serve both Navier–Stokes problems.
