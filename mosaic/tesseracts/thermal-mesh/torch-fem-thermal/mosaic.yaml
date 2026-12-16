@@ -35,6 +35,10 @@ interventions:
           SolidHeat.solve is quasi-static. SolidHeat.time_integration averages
           the old and new internal fluxes (trapezoidal rule) and has no option
           for the backward Euler scheme used by the discrete reference.
+        notes: >
+          At 1,122 DOFs (32x16x1), the tape uses only tens of KB per step,
+          so checkpointing saves less memory than in Firedrake. The direct
+          solver refactorizes the matrix at every forward and backward step.
         evidence: >
           torch-fem 0.12.1, src/torchfem/base.py, Heat.time_integration
           (residual and tangent).

@@ -208,12 +208,10 @@ def _mark_neumann_facets(mesh: Mesh, neumann_mask_vals: np.ndarray) -> MeshFunct
 # Identification error as a tape-recorded operation
 # ---------------------------------------------------------------------------
 #
-# The misfit Σ_v (T_v − T_target,v)² is a nodal sum, not an integral under
-# default quadrature. Legacy FEniCS 2019.1 has no vertex quadrature on hexes
-# for the lumped-mass UFL formulation, so we put NodalSquaredError on the
-# pyadjoint tape through a custom block. The quadrature formulation works
-# in Firedrake 2026.4.0 and DOLFINx 0.11 (measured 2026-12-15); this is a
-# legacy quadrature limitation, not a general limitation of UFL or pyadjoint.
+# Hex grids in legacy FEniCS do not support vertex quadrature for the
+# lumped-mass integral of the nodal sum Σ_v (T_v − T_target,v)².
+# Instead we use the pyadjoint blocking system to add NodalSquaredError
+# to the computational tape.
 #
 # A `Block` puts the reduction back on the tape. pyadjoint then owns the whole
 # chain, so `Ihat.derivative()` gives d/drho and d/dsource with no hand-written

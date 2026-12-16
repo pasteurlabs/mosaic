@@ -187,7 +187,7 @@ def test_end_time_reads_the_nested_or_flat_time_settings():
     ) == pytest.approx(2.0)
 
 
-def test_torch_fem_transient_runs_on_cpu_with_and_without_checkpoints():
+def test_torch_fem_transient_cpu_config_and_checkpoint_routing():
     """Both problems share an image, but only the steady benchmark requests CUDA."""
     from mosaic.benchmarks.core.utils import active_solvers
     from mosaic.benchmarks.problems import get_config

@@ -32,17 +32,16 @@ interventions:
       to a lumped-quadrature UFL form of the nodal sum.
     why:
       heat:
-        consequences: [incorrect-gradient]
+        consequences: []
         symptom: >
-          The misfit is a nodal sum, not an integral under default
-          quadrature. An earlier rescaled L2 integral gave gradients that
-          did not match the reported value. The hand-built seed is optional:
-          a lumped-quadrature UFL form expresses the same nodal sum and
-          pyadjoint differentiates it correctly.
+          Without a manual seed, pyadjoint differentiates the same nodal
+          sum using a lumped-quadrature UFL form. Default quadrature
+          gives a different objective.
         notes: >
           The cofunction is dI/dT = 2 (T - T_target) and seeds the
-          derivative of the temperature functional. The approximation was
-          an L2 integral rescaled by the node count. gradient/source_fd_check
+          derivative of the temperature functional. An earlier L2 integral
+          rescaled by the node count gave incorrect gradients for the
+          reported nodal misfit. gradient/source_fd_check
           went from 4.58e-02 to 3.52e-05 with the nodal seed, and the rho
           gradient was 9% off central differences, with a
           conductivity_recovery_bfgs final/initial ratio of 0.00313 against
@@ -57,12 +56,10 @@ interventions:
           Measured 2026-12-15, firedrake 2026.4.0 (the base image);
           PR #410, 2026-12-15 comment.
       heat-transient:
-        consequences: [incorrect-gradient]
+        consequences: []
         symptom: >
-          The misfit is a nodal sum, not an integral under default
-          quadrature. It is evaluated at the final temperature. As on
-          heat, the seed is a choice equivalent to the lumped-quadrature
-          UFL form, rather than a limitation of pyadjoint.
+          The same lumped-quadrature UFL form can replace the manual
+          seed for the nodal misfit at the final temperature.
         notes: >
           The transient solve seeds one adjoint sweep with the misfit and
           the compliance cotangents together (a cofunction at the final

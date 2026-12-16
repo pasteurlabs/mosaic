@@ -240,9 +240,10 @@ def _transient_heat(
     k = model.k0()
     mass = model.assemble_matrix(m, constrained)
     system = model.assemble_matrix(m + dt * k, constrained)
-    # As in torch-fem's time_integration, accumulate sparse gradients in COO
-    # on builds without MKL, where PyTorch cannot add CSR gradients.
-    if system.requires_grad and not torch.backends.mkl.is_available():
+    # Accumulate step gradients in COO as in torch-fem's time_integration.
+    # This avoids repeated CSR additions on MKL builds (unsupported without
+    # MKL). differentiable_sparse_solve converts back to CSR before Solve.
+    if system.requires_grad:
         system = system.to_sparse_coo()
 
     # assemble_matrix eliminates constrained columns and inserts identity rows.
