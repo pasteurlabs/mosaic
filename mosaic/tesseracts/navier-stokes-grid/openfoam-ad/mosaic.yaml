@@ -1,0 +1,11 @@
+name: "OpenFOAM-AD"
+backend: cpp
+family: projection
+scheme: "icoFoam PISO"
+discretization: FV
+numerics: "PISO, Euler, GAMG"
+ad_strategy: autodiff
+differentiable: true
+uses_gpu: false
+internal_dtype: float64
+doc_url: "https://github.com/DAFoam/OpenFOAM-AD"
