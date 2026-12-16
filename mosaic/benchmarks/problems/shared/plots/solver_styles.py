@@ -48,6 +48,7 @@ SOLVER_STYLES: dict[str, dict[str, Any]] = {
     # ── Heat conduction ──────────────────────────────────────────────────
     "dealii_heat": {"color": "#228833", "linestyle": "-", "marker": "X"},
     "fenics_heat": {"color": "#AA3377", "linestyle": "--", "marker": "v"},
+    "dolfinx_heat": {"color": "#33BBEE", "linestyle": ":", "marker": "s"},
     "firedrake_heat": {
         "color": "#CCBB44",
         "linestyle": (0, (5, 2)),

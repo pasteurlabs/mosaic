@@ -187,6 +187,22 @@ def test_end_time_reads_the_nested_or_flat_time_settings():
     ) == pytest.approx(2.0)
 
 
+@pytest.mark.parametrize("solver", ["JAX-FEM", "FEniCSx"])
+def test_steady_solvers_without_time_loops(solver):
+    """Checkpoint runs share the no-time-loop exclusion with full-tape runs."""
+    from mosaic.benchmarks.core.utils import exclusion_lookup
+    from mosaic.benchmarks.problems import get_config
+    from mosaic.benchmarks.problems.thermal_transient.exclusions import NO_TIME_LOOP
+
+    problem = get_config("thermal-transient")
+    exclusions = problem.exclusions[problem.solver(solver).key]
+    for key in problem.experiments:
+        suite, experiment = key.split("/", 1)
+        if suite != "ics":
+            match = exclusion_lookup(exclusions, suite, experiment)
+            assert match and match[1] == NO_TIME_LOOP, key
+
+
 def test_torch_fem_transient_gpu_config_and_checkpoint_routing():
     """Both problems request CUDA with the same torch-fem image."""
     from mosaic.benchmarks.core.utils import active_solvers

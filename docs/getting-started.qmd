@@ -46,7 +46,7 @@ This command builds the CPU-only heat-transfer solvers and runs the forward suit
 mosaic run -p thermal-mesh --suites forward --gpus none --debug
 ```
 
-`--gpus none` keeps only the solvers that don't use a GPU (deal.II, FEniCS and Firedrake for this problem), and `--debug` shrinks grid sizes, rollout lengths and sweeps for fast iteration. At the end, `mosaic run` prints a summary table with one row per problem and one column per suite. Debug results go to directories with a `_debug` suffix, which `mosaic status` ignores, so they never mix with full-size results.
+`--gpus none` keeps only the solvers that don't use a GPU (deal.II, FEniCS, FEniCSx and Firedrake for this problem), and `--debug` shrinks grid sizes, rollout lengths and sweeps for fast iteration. At the end, `mosaic run` prints a summary table with one row per problem and one column per suite. Debug results go to directories with a `_debug` suffix, which `mosaic status` ignores, so they never mix with full-size results.
 
 ## Full run {#full-run}
 

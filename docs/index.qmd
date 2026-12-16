@@ -137,7 +137,7 @@ Invert for the conductivity field of a slab from its temperature, with one condu
 [Problem `thermal-mesh`, suites forward, gradient, cost, optimization]{.domain-meta}
 
 ::: {.backend-chips}
-[deal.II](solvers.qmd#thermal-mesh-dealii-heat) [FEniCS](solvers.qmd#thermal-mesh-fenics-heat) [Firedrake](solvers.qmd#thermal-mesh-firedrake-heat) [JAX-FEM](solvers.qmd#thermal-mesh-jax-fem) [torch-fem](solvers.qmd#thermal-mesh-torch-fem-thermal)
+[deal.II](solvers.qmd#thermal-mesh-dealii-heat) [FEniCS](solvers.qmd#thermal-mesh-fenics-heat) [FEniCSx](solvers.qmd#thermal-mesh-dolfinx-heat) [Firedrake](solvers.qmd#thermal-mesh-firedrake-heat) [JAX-FEM](solvers.qmd#thermal-mesh-jax-fem) [torch-fem](solvers.qmd#thermal-mesh-torch-fem-thermal)
 :::
 :::
 :::
