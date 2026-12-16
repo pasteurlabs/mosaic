@@ -187,6 +187,26 @@ def test_end_time_reads_the_nested_or_flat_time_settings():
     ) == pytest.approx(2.0)
 
 
+def test_torch_fem_transient_runs_on_cpu_with_and_without_checkpoints():
+    """Both problems share an image, but only the steady benchmark requests CUDA."""
+    from mosaic.benchmarks.core.utils import active_solvers
+    from mosaic.benchmarks.problems import get_config
+
+    problem = get_config("thermal-transient")
+    assert not problem.solver("torch-fem").uses_gpu
+    assert get_config("thermal-mesh").solver("torch-fem").uses_gpu
+    for experiment in ("analytic_check", "horizon_sweep_limits"):
+        for run in ("tape", "checkpoint"):
+            solvers = active_solvers(problem, "gradient", f"{experiment}/{run}")
+            assert "torch-fem" in solvers
+
+    ic = problem.make_ic["uniform"](nx=8)
+    inputs = problem.make_inputs(
+        "torch-fem", ic, nx=8, steps=10, adjoint_checkpoints="sqrt"
+    )
+    assert inputs["adjoint_checkpoints"] == 4
+
+
 def test_harness_inputs_validate_against_the_solver_schema():
     """What make_inputs builds is what the solvers' input schema accepts, and the
     analytic reference reads the same end time back, so neither side can drift."""

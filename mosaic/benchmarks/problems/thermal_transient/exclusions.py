@@ -3,12 +3,9 @@
 
 """Per-solver exclusions for thermal-transient.
 
-Firedrake and FEniCS implement the time loop (``transient`` set in their thermal-mesh
-tesseracts); FEniCS's legacy dolfin-adjoint has no checkpointing, so it runs only the
-full-tape side of the horizon sweep and analytic check. The other thermal-mesh
-tesseracts reject ``transient`` in their input schema, so they are listed here as not
-implemented rather than left to fail; deal.II's gradient experiments are categorically
-out, as in thermal-mesh, since it has no AD path.
+Firedrake and torch-fem run both the full and checkpointed loops. FEniCS's legacy
+dolfin-adjoint only supports the full tape. JAX-FEM and deal.II reject ``transient``
+in their input schemas. As in thermal-mesh, deal.II also has no AD path.
 """
 
 from __future__ import annotations
@@ -31,13 +28,11 @@ NO_CHECKPOINTING = Exclusion(
     "Legacy dolfin-adjoint 2019.1.0 has no checkpointing; only the full-tape run applies.",
 )
 
-_UNPORTED = ("jax_fem", "torch_fem_thermal")
-
 
 def register(problem: Problem) -> None:
     """Attach per-solver exclusions; called once from ``config.py``."""
     for suite in ("forward", "gradient", "cost"):
-        problem.exclude(suite, {k: NO_TIME_LOOP for k in _UNPORTED})
+        problem.exclude(suite, {"jax_fem": NO_TIME_LOOP})
     problem.exclude("forward", {"dealii_heat": NO_TIME_LOOP})
     problem.exclude("cost/temporal_cost", {"dealii_heat": NO_TIME_LOOP})
     problem.exclude("cost/vjp_cost", {"dealii_heat": DEALII_NO_VJP})

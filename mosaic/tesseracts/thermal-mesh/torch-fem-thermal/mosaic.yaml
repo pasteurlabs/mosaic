@@ -3,14 +3,16 @@ backend: pytorch
 family: fem
 scheme: "FEM HEX8 heat conduction (SIMP, PyTorch autograd adjoint)"
 discretization: FE
-numerics: "CG+Jacobi"
+numerics: "CG+Jacobi (steady GPU), direct SciPy (transient CPU)"
 ad_strategy: hybrid
 differentiable: true
 gradient_method: >
-  PyTorch autograd through torch-fem's solve, whose backward implements the implicit
-  adjoint of the converged solution. Each VJP rebuilds the model, re-runs the
-  forward solve at the requested density and source and solves the transposed system
-  once for all requested outputs together, with Jacobi-preconditioned CG on the GPU.
+  Each VJP rebuilds the model and reruns the forward solve. PyTorch autograd
+  uses torch-fem's implicit adjoint for all requested outputs together, with
+  one transposed solve for steady conduction or one per backward Euler step
+  for thermal-transient. The transient loop keeps the full autograd graph by
+  default. With adjoint_checkpoints, torch.utils.checkpoint stores the starting
+  temperature of each uniform segment and recomputes each segment once in backward.
 uses_gpu: true
 internal_dtype: float64
 doc_url: "https://github.com/meyer-nils/torch-fem"
@@ -18,13 +20,31 @@ doc_url: "https://github.com/meyer-nils/torch-fem"
 # torch-fem's model API. Format: mosaic/benchmarks/core/interventions.py.
 abstraction: framework
 interventions:
+  - id: backward-euler
+    title: Builds the backward Euler loop from torch-fem's assembly and sparse solve
+    level: L2
+    necessity: required
+    what: >
+      Assembles the consistent mass and SIMP conductivity with SolidHeat and
+      advances the temperature with torch-fem's differentiable sparse solve.
+      The checkpoint runs wrap segments of this loop in torch.utils.checkpoint.
+    why:
+      heat-transient:
+        consequences: [cannot-express]
+        symptom: >
+          SolidHeat.solve is quasi-static. SolidHeat.time_integration averages
+          the old and new internal fluxes (trapezoidal rule) and has no option
+          for the backward Euler scheme used by the discrete reference.
+        evidence: >
+          torch-fem 0.12.1, src/torchfem/base.py, Heat.time_integration
+          (residual and tangent).
+    provenance: contributor
   - id: gpu-device
     title: Runs the solver on the GPU
     level: L0
     necessity: choice
     what: >
-      With a GPU present, runs torch-fem on it instead of torch's default
-      CPU device.
+      Runs steady conduction on the GPU when available.
     why:
       heat:
         consequences: []
@@ -34,13 +54,13 @@ interventions:
           The tesseract has run on the GPU since its first version.
     provenance: maintainer-authored
   - id: global-default-device
-    title: Sets torch's default device and dtype globally
+    title: Matches torch's default device and dtype to the model
     level: L0
     necessity: required
     what: >
-      Sets torch's default device and dtype (float64) process-wide, so
-      the tensors torch-fem allocates internally land on the GPU with the
-      mesh, material and load tensors.
+      Sets float64 process-wide and the default device during each forward
+      and backward pass so torch-fem allocates its auxiliary tensors on
+      the same device as the mesh, material and loads.
     why:
       heat:
         consequences: [crash]

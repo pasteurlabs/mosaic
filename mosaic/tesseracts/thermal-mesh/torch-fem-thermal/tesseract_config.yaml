@@ -1,9 +1,8 @@
 name: torch_fem_thermal_mesh
 version: "0.1.0"
 description: >
-  torch-fem SolidHeat HEX8 heat-conduction solver with IsotropicConductivity3D SIMP material
-  — the first PyTorch backend in thermal-mesh. Gradients via PyTorch autograd through the FE
-  solve; GPU-native.
+  torch-fem SolidHeat HEX8 heat conduction with SIMP conductivity and PyTorch autograd.
+  Steady solves use CUDA when available, and transient solves use backward Euler on the CPU.
 build_config:
   package_data:
     - ["./mosaic_shared", "/tesseract/mosaic_shared"]
