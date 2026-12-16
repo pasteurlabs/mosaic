@@ -25,18 +25,20 @@ interventions:
   - id: nodal-misfit-seed
     title: Seeds the nodal misfit gradient by hand
     level: L2
-    necessity: unknown
+    necessity: choice
     what: >
       Seeds the identification-error gradient with a hand-built cofunction
-      at the nodes that have a target value, because the error is a nodal
-      sum rather than an integral.
+      at the nodes that have a target value. This is a choice equivalent
+      to a lumped-quadrature UFL form of the nodal sum.
     why:
       heat:
         consequences: [incorrect-gradient]
         symptom: >
-          An earlier integral approximation gave gradients that did not
-          match the reported value. It is not known whether the hand-built
-          seed is needed.
+          The misfit is a nodal sum, not an integral under default
+          quadrature. An earlier rescaled L2 integral gave gradients that
+          did not match the reported value. The hand-built seed is optional:
+          a lumped-quadrature UFL form expresses the same nodal sum and
+          pyadjoint differentiates it correctly.
         notes: >
           The cofunction is dI/dT = 2 (T - T_target) and seeds the
           derivative of the temperature functional. The approximation was
@@ -44,23 +46,34 @@ interventions:
           went from 4.58e-02 to 3.52e-05 with the nodal seed, and the rho
           gradient was 9% off central differences, with a
           conductivity_recovery_bfgs final/initial ratio of 0.00313 against
-          0.00020. Whether a vertex quadrature rule would let the nodal sum
-          be written in UFL, which Firedrake's custom quadrature may allow,
-          was not checked.
-        evidence: "#162; #167, summary; #184; current form from #229."
+          0.00020. On the 16x8x1 Q1 hex slab, the form
+          (T - T_target)**2 / m_lumped * dx(degree=1, scheme="lump"), with
+          m_lumped assembled using the same rule, matches the nodal sum to
+          1.4e-16 relative. Default degree-1 quadrature is 8.9e-1 off.
+          The form's pyadjoint gradient matches central finite differences
+          to 1.1e-10, with Taylor rate 2.0.
+        evidence: >
+          #162; #167, summary; #184; current seed from #229.
+          Measured 2026-12-15, firedrake 2026.4.0 (the base image);
+          PR #410, 2026-12-15 comment.
       heat-transient:
         consequences: [incorrect-gradient]
         symptom: >
-          Not measured on this setup. The transient output is the same
-          nodal sum as on heat, of the final temperature, and on heat an
-          earlier integral approximation gave gradients that did not match
-          the reported value.
+          The misfit is a nodal sum, not an integral under default
+          quadrature. It is evaluated at the final temperature. As on
+          heat, the seed is a choice equivalent to the lumped-quadrature
+          UFL form, rather than a limitation of pyadjoint.
         notes: >
           The transient solve seeds one adjoint sweep with the misfit and
           the compliance cotangents together (a cofunction at the final
-          temperature), so both outputs share one sweep. Not measured
-          without the seed on this setup.
-        evidence: "As for heat: #162, #167, #184, #229."
+          temperature), so both outputs share one sweep. The form and
+          gradient measurements on heat establish the alternative for this
+          same temperature functional; they do not measure a transient or
+          checkpointed rollout with that alternative.
+        evidence: >
+          #162; #167; #184; #229. Measured 2026-12-15, firedrake 2026.4.0
+          (steady solve and functional check); PR #410, 2026-12-15 comment.
+          Transient seed in _transient_heat.
     provenance: contributor
   - id: mpi-processes
     title: Runs larger meshes on several MPI processes

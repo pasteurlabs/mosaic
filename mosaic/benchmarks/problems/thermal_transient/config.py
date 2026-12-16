@@ -29,7 +29,6 @@ from __future__ import annotations
 from mosaic.benchmarks.core.config import Problem, SolverSpec, discover_solvers
 from mosaic.benchmarks.core.status_checks import (
     max_error,
-    max_final_ratio,
     max_peer_k,
     max_rel_err,
     median_k,
@@ -54,13 +53,7 @@ from mosaic.benchmarks.problems.shared.plots.gradient import (
 )
 from mosaic.benchmarks.problems.shared.plots.ics import plot_ic
 from mosaic.benchmarks.problems.shared.plots.solver_styles import apply_styles
-from mosaic.benchmarks.problems.thermal_mesh.ics import (
-    _random,
-    _two_gaussians,
-    _uniform,
-)
-from mosaic.benchmarks.problems.thermal_mesh.optimization import conductivity_recovery
-from mosaic.benchmarks.problems.thermal_mesh.plots import plot_conductivity_recovery
+from mosaic.benchmarks.problems.thermal_mesh.ics import _random, _uniform
 
 from .exclusions import register as _register_exclusions
 from .physics import make_inputs
@@ -92,9 +85,7 @@ problem = Problem(
         "that memory for recomputation. The end time is fixed and only the step count "
         "grows, and diffusion is contractive, so the gradient stays well conditioned at "
         "every step count and a failure here comes from memory or the differentiation "
-        "strategy rather than from the physics. The optimization experiment fits the "
-        "density to the temperature that a two-Gaussian density gives after 100 "
-        "steps, with every gradient taken through the whole time loop."
+        "strategy rather than from the physics."
     ),
     bc_description=(
         "The thermal-mesh slab $[0,2]\\times[0,1]$ (one HEX8 layer, $L_z = L_x/n_x$), "
@@ -124,12 +115,6 @@ problem = Problem(
             rel_err_peer_outlier(50.0),
             max_rel_err(1e-2),
         ],
-        # Tighter than the 0.5 of the other problems: from the uniform start, any
-        # gradient with roughly the right signs halves the misfit in one step (in
-        # numpy runs, one with its cells in reversed order stops between 0.03 and
-        # 0.2). The exact gradient stops at a local minimum at 1.8e-4 of the initial
-        # misfit, in float64 too (CI: 1.8e-4 on Firedrake and FEniCS).
-        "optimization": [max_final_ratio(1e-2)],
     },
 )
 
@@ -148,16 +133,6 @@ problem.add_ic(
         "(per-cell sensitivities that are not all equal)."
     ),
     plot_params={"rho_0": 0.5, "noise": 0.3, "nx": 16, "ny": 8, "nz": 1, "seed": 0},
-    plot=plot_ic,
-)
-problem.add_ic(
-    "two_gaussians",
-    fn=_two_gaussians,
-    description=(
-        "Two Gaussian bumps in density at $(0.3 L_x, 0.5 L_y)$ and $(0.7 L_x, 0.5 L_y)$, "
-        "the true density of the conductivity recovery."
-    ),
-    plot_params={"nx": 16, "ny": 8, "nz": 1},
     plot=plot_ic,
 )
 
@@ -183,10 +158,13 @@ problem.add_experiment(
     physics={**_SLAB, "nx": 16, "steps": [10, 100, 1000]},
     reference=discrete_output,
     plot=plot_agreement,
-    # Against the exact discrete solution the error is float32 round-off (measured
-    # 1e-8 to 2e-8), so an absolute bound singles out a wrong solver even when only one
-    # or two run.
-    status_check=[median_k(3.0, floor=1e-5), max_error(1e-6)],
+    # Like the gradient bounds, the absolute bound allows method error and rejects
+    # setup bugs: the largest power of ten at least 10x below the smallest measured
+    # bug. NumPy float64 Q1/BE, 16x8x1, steps 10/100/1000, relative error in J:
+    # Jacobi CG at rtol 1e-6 or 1e-8 <= 2.0e-8; bugs: lumped mass 2.9e-3,
+    # dt = t_end/(steps +/- 1) 2.0e-3, p = 2 or 4 0.82, k_min = 0 or 0.01 1.27e-2,
+    # a missed Dirichlet corner 5.9e-3.
+    status_check=[median_k(3.0, floor=1e-5), max_error(1e-4)],
 )
 problem.add_experiment(
     "forward/baseline",
@@ -203,7 +181,9 @@ problem.add_experiment(
     reference=continuum_output,
     plot=plot_agreement,
     # min_order gates this experiment when too few solvers run for the peer check to
-    # fire. It holds up to N = 32 at 1e4 steps; a finer N also needs more steps.
+    # fire. Direct and Jacobi CG (rtol 1e-6/1e-8) give continuum J errors
+    # 2.5e-2, 6.3e-3, 1.5e-3, 3.0e-4 at N=4/8/16/32 (last-pair order 2.32).
+    # A finer N also needs more steps to keep the temporal error smaller.
     status_check=[median_k(3.0, floor=1e-5), min_order(1.8)],
 )
 
@@ -317,35 +297,6 @@ problem.add_experiment(
         },
     ],
     plot=plot_cost,
-)
-
-# Optimization
-problem.add_experiment(
-    "optimization/conductivity_recovery_bfgs",
-    conductivity_recovery,
-    optimizer="bfgs",
-    plot_description=(
-        "Misfit to the temperature of the two-Gaussian density after 100 steps against "
-        "L-BFGS iteration, starting from the uniform density."
-    ),
-    ic={"name": "uniform", "seed": 0},
-    physics={
-        **_SLAB,
-        "nx": 16,
-        "ny": 8,
-        "steps": 100,
-        "compliance_key": "identification_error",
-        "penalty_weight": 0.0,
-        "x_min": 1e-3,
-        "snap_interval": 10,
-        # The target is the exact discrete final temperature for the true density
-        # (references.discrete_temperature): the misfit there is about 1e-13. From
-        # the uniform start L-BFGS stops at a local minimum, 1.8e-4 of the initial
-        # misfit, near iteration 180.
-        "target_rho_from_two_gaussians": True,
-    },
-    optim={"max_iters": 300},
-    plot=plot_conductivity_recovery,
 )
 
 _register_exclusions(problem)
