@@ -200,12 +200,46 @@ def test_every_setup_gets_a_page_without_results(tmp_path: Path, monkeypatch) ->
         monkeypatch.setattr(generate_results, name, tmp_path / name)
     monkeypatch.setattr(generate_results, "GATES_INCLUDE", tmp_path / "GATES_INCLUDE")
     generate_results.main()
-    for setup in generate_results.scoreboard.setups():
-        page = (
-            tmp_path / "results" / generate_results.setup_page(setup["key"])
-        ).read_text()
-        assert f'title: "{setup["setup"]}"' in page
+    # Start from the benchmark registry so a missing scoreboard entry fails here.
+    docs = ROOT / "docs"
+    navbar = (docs / "_quarto.yml").read_text()
+    overview = (docs / "index.qmd").read_text()
+    for setup in views.iv.SETUPS.values():
+        path = f"results/{setup.key}.qmd"
+        assert f"file: {path}" in navbar
+        assert f"]({path})" in overview
+        assert f"include ../_generated/{path}" in (docs / path).read_text()
+        page = (tmp_path / path).read_text()
+        assert f'title: "{setup.label}"' in page
         assert "No benchmark results are available" in page
+
+
+def test_transient_heat_runs_have_their_own_titles_and_links(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(generate_results, "RESULTS_DIR", tmp_path)
+    problem = "thermal-transient"
+    setup = next(
+        s for s in generate_results.scoreboard.setups() if s["key"] == "heat-transient"
+    )
+    runs = {
+        f"{experiment}/{run}": [tmp_path / "plot.png"]
+        for experiment in ("analytic_check", "horizon_sweep_limits")
+        for run in ("tape", "checkpoint")
+    }
+    suites = {"gradient": runs}
+    page = generate_results.generate_qmd_for_setup(setup, suites, "today")
+    explorer = generate_results.render_explorer({problem: suites})
+    for text in (page, explorer):
+        assert "Taylor–Green" not in text
+        assert "(full tape)" in text and "(checkpointing)" in text
+    config = generate_results._get_config(problem)
+    for run in runs:
+        description = config.get_plot_description("gradient", run)
+        assert description and description in page and description in explorer
+        anchor = views.iv.results_anchor("gradient", run)
+        assert f"{{#{anchor}}}" in page
+        assert f"(heat-transient.qmd#{anchor})" in explorer
 
 
 def test_setup_pages_only_show_their_experiments() -> None:

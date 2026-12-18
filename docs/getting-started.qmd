@@ -156,6 +156,7 @@ mosaic-results/
   ns-3d-grid/
   structural-mesh/
   thermal-mesh/
+  thermal-transient/
 ```
 
 `mosaic status` summarizes what has run and how each cell did:

@@ -362,6 +362,50 @@ def test_cost_compares_every_pass_at_one_size(tmp_path: Path) -> None:
     assert "stops at N=16" in html
 
 
+def test_transient_heat_compares_costs_at_a_common_step_count(
+    tmp_path, monkeypatch
+) -> None:
+    problem = "thermal-transient"
+    solvers = ["Firedrake", "torch-fem"]
+    rows = [
+        _row(label, {s: _cell() for s in solvers})
+        for label in generate_results._get_config(problem).experiments
+        if not label.startswith("ics/")
+    ]
+    snap = {"problems": {problem: {"solvers": solvers, "rows": rows}}}
+    (tmp_path / "snapshot.json").write_text(json.dumps(snap))
+    for exp, points in (
+        ("temporal_cost", (10, 100, 1000)),
+        ("vjp_cost/by_steps", (10, 100)),
+        ("vjp_cost/by_N", (8, 16)),
+    ):
+        d = tmp_path / problem / "cost" / exp
+        d.mkdir(parents=True)
+        times = [
+            {**_timing(s, 1.0, 0.01), "sweep_value": str(n)}
+            for s in solvers
+            for n in points
+        ]
+        (d / "result.json").write_text(json.dumps({"results": times}))
+        (d / "params.json").write_text(json.dumps({"sweep_values": points}))
+
+    monkeypatch.setattr(generate_results, "RESULTS_DIR", tmp_path)
+    data = scoreboard.compute(tmp_path, generate_results._solver_meta())
+    setup = _setup(data, "heat-transient")
+    assert setup["suites"] == ["forward", "gradient"]
+    checks = _solver(setup, "Firedrake")["checks"]
+    assert checks["forward"]["n_run"] == 2
+    assert checks["gradient"]["n_run"] == 3
+    assert "Forward and VJP at 100 steps" in scoreboard.render_setup(setup)
+    # The chart is shared, but its settings include both nested VJP sweeps.
+    suites = {"cost": {"": [tmp_path / problem / "cost" / "cost.png"]}}
+    page = generate_results.generate_qmd_for_setup(setup, suites, "today", data)
+    assert "Forward time (100 steps)" in page
+    assert "VJP time (100 steps)" in page
+    assert "VJP cost across resolution" in page
+    assert "VJP cost across steps" in page
+
+
 def test_time_to_plateau_has_its_own_column() -> None:
     def row(name: str, seconds: float | None) -> dict:
         checks = {

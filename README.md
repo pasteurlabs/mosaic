@@ -127,7 +127,7 @@ mosaic/
   tesseracts/             # solvers, one Tesseract per directory
     navier-stokes-grid/   # incompressible flow on grids, 2D and 3D
     structural-mesh/      # linear elasticity on hexahedral meshes
-    thermal-mesh/         # steady heat conduction on hexahedral meshes
+    thermal-mesh/         # steady and transient heat conduction on hexahedral meshes
 tests/                    # unit and integration tests (run with pytest)
 docs/                     # Quarto documentation site (_quarto.yml)
   *.qmd                   # the pages: overview, guides, solver reference
