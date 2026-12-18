@@ -25,52 +25,46 @@ interventions:
   - id: nodal-misfit-seed
     title: Seeds the nodal misfit gradient by hand
     level: L2
-    necessity: choice
+    necessity: unknown
     what: >
       Seeds the identification-error gradient with a hand-built cofunction
-      at the nodes that have a target value. This is a choice equivalent
-      to a lumped-quadrature UFL form of the nodal sum.
+      at the nodes that have a target value, because the error is a nodal
+      sum rather than an integral.
     why:
       heat:
-        consequences: []
+        consequences: [incorrect-gradient]
         symptom: >
-          Without a manual seed, pyadjoint differentiates the same nodal
-          sum using a lumped-quadrature UFL form. Default quadrature
-          gives a different objective.
+          An earlier integral approximation gave gradients that did not
+          match the reported value. It is not known whether the hand-built
+          seed is needed.
         notes: >
           The cofunction is dI/dT = 2 (T - T_target) and seeds the
-          derivative of the temperature functional. An earlier L2 integral
-          rescaled by the node count gave incorrect gradients for the
-          reported nodal misfit. gradient/source_fd_check
+          derivative of the temperature functional. The approximation was
+          an L2 integral rescaled by the node count. gradient/source_fd_check
           went from 4.58e-02 to 3.52e-05 with the nodal seed, and the rho
           gradient was 9% off central differences, with a
           conductivity_recovery_bfgs final/initial ratio of 0.00313 against
-          0.00020. On the 16x8x1 Q1 hex slab, the form
-          (T - T_target)**2 / m_lumped * dx(degree=1, scheme="lump"), with
-          m_lumped assembled using the same rule, matches the nodal sum to
-          1.4e-16 relative. Default degree-1 quadrature is 8.9e-1 off.
-          The form's pyadjoint gradient matches central finite differences
-          to 1.1e-10, with Taylor rate 2.0.
-        evidence: >
-          #162; #167, summary; #184; current seed from #229.
-          Measured 2026-12-15, firedrake 2026.4.0 (the base image);
-          PR #410, 2026-12-15 comment.
+          0.00020. Whether a vertex quadrature rule would let the nodal sum
+          be written in UFL, which Firedrake's custom quadrature may allow,
+          was not checked.
+        evidence: "#162; #167, summary; #184; current form from #229."
       heat-transient:
         consequences: []
         symptom: >
-          The same lumped-quadrature UFL form can replace the manual
-          seed for the nodal misfit at the final temperature.
+          Firedrake can express the final nodal misfit in UFL using lumped
+          quadrature. The default quadrature gives a different objective.
         notes: >
-          The transient solve seeds one adjoint sweep with the misfit and
-          the compliance cotangents together (a cofunction at the final
-          temperature), so both outputs share one sweep. The form and
-          gradient measurements on heat establish the alternative for this
-          same temperature functional; they do not measure a transient or
-          checkpointed rollout with that alternative.
+          _transient_heat combines the misfit and compliance cotangents in
+          one seed at the final temperature for a single adjoint sweep.
+          On the steady 16x8x1 Q1 hex slab, the UFL form
+          (T - T_target)**2 / m_lumped * dx(degree=1, scheme="lump"), with
+          m_lumped assembled using the same rule, matched the nodal sum to
+          1.4e-16 relative. Its gradient matched central differences to
+          1.1e-10. These checks did not cover a transient rollout with
+          or without checkpointing.
         evidence: >
-          #162; #167; #184; #229. Measured 2026-12-15, firedrake 2026.4.0
-          (steady solve and functional check); PR #410, 2026-12-15 comment.
-          Transient seed in _transient_heat.
+          PR #410, 2026-12-15 comment (Firedrake 2026.4.0, steady solve
+          and functional check). See _transient_heat in tesseract_api.py.
     provenance: contributor
   - id: mpi-processes
     title: Runs larger meshes on several MPI processes

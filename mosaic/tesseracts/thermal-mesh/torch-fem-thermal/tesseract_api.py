@@ -74,16 +74,15 @@ class OutputSchema(
 # Device
 # ---------------------------------------------------------------------------
 
-# Steady solves use Jacobi-preconditioned CG on CUDA when available. On
-# the CPU, including all transient runs, torch-fem chooses the solver.
+# Explicit CG keeps both steady and transient solves on CUDA. By default,
+# torch-fem solves systems below 10,000 degrees of freedom directly on CPU.
 #
-# The CG stops at a relative residual of 1e-6 instead of torch-fem's 1e-10. No
-# check changes between 1e-12 and 1e-6; on the small forward meshes CG reaches
-# round-off before its first residual test either way.
-_STEADY_DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+# The steady benchmark's checks were unchanged from 1e-12 to 1e-6. On its
+# small forward meshes CG reached round-off before its first residual test.
+_DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 _SOLVE_KWARGS: dict[str, Any] = (
     {"method": "cg", "preconditioner": "jacobi", "stol": 1e-6}
-    if _STEADY_DEVICE.type == "cuda"
+    if _DEVICE.type == "cuda"
     else {}
 )
 _DTYPE = torch.float64  # torch-fem defaults to float64 for solver stability
@@ -239,12 +238,21 @@ def _transient_heat(
     m = model.integrate_mass()
     k = model.k0()
     mass = model.assemble_matrix(m, constrained)
-    system = model.assemble_matrix(m + dt * k, constrained)
-    # Accumulate step gradients in COO as in torch-fem's time_integration.
-    # This avoids repeated CSR additions on MKL builds (unsupported without
-    # MKL). differentiable_sparse_solve converts back to CSR before Solve.
-    if system.requires_grad:
-        system = system.to_sparse_coo()
+    if k.is_cuda and k.requires_grad:
+        # In deterministic mode the backward through assemble_matrix fails on
+        # CUDA (torch 2.5.1: expected Long but found Bool), so assemble directly
+        # in COO. Mass has the same sorted pattern and the same zeros and
+        # identity entries on constrained rows and columns.
+        ij = mass.to_sparse_coo().indices()
+        val = torch.zeros_like(mass.values())
+        val.index_add_(0, model.k_map, (m + dt * k).ravel())
+        val = torch.where(model.constraints.ravel()[ij].any(0), mass.values(), val)
+        system = torch.sparse_coo_tensor(ij, val, mass.shape, is_coalesced=True)
+    else:
+        system = model.assemble_matrix(m + dt * k, constrained)
+        if system.requires_grad:
+            # Accumulate step gradients in COO to avoid CSR additions without MKL.
+            system = system.to_sparse_coo()
 
     # assemble_matrix eliminates constrained columns and inserts identity rows.
     # The two mass terms on prescribed nodes cancel since g is constant in time.
@@ -260,7 +268,8 @@ def _transient_heat(
 
     def advance(T: torch.Tensor, count: int) -> torch.Tensor:
         for _ in range(count):
-            T = differentiable_sparse_solve(system, mass @ T + load)
+            # torch-fem saves these settings for the transposed solve in backward.
+            T = differentiable_sparse_solve(system, mass @ T + load, **_SOLVE_KWARGS)
         return T
 
     if adjoint_checkpoints is None or not system.requires_grad:
@@ -303,11 +312,8 @@ def _apply_core(inputs_dict: dict, want_grad: bool) -> dict:
     k_max = float(inputs_dict.get("k_max", 1.0))
     p_exp = float(inputs_dict.get("p_exp", 3.0))
 
-    # Thermal-transient runs on the CPU even on a CUDA host. Its largest
-    # system has 4290 DOFs, below torch-fem's direct SciPy cutoff of 10000.
     transient = inputs_dict.get("transient")
-    device = torch.device("cpu") if transient is not None else _STEADY_DEVICE
-    with device:
+    with _DEVICE:
         rho_t = torch.as_tensor(rho_np, dtype=_DTYPE).requires_grad_(want_grad)
         source_t = torch.as_tensor(source_np, dtype=_DTYPE).requires_grad_(want_grad)
         model, f_neumann = _build_model(
@@ -338,12 +344,12 @@ def _apply_core(inputs_dict: dict, want_grad: bool) -> dict:
     # Identification error: Σ (T_nodal - T_target)^2
     T_nodal = u_k.reshape(-1)
     if target_np.size > 0:
-        target_t = torch.as_tensor(target_np, dtype=_DTYPE, device=device)
+        target_t = torch.as_tensor(target_np, dtype=_DTYPE, device=_DEVICE)
         n = min(T_nodal.shape[0], target_t.shape[0])
         diff = T_nodal[:n] - target_t[:n]
         identification_error = torch.sum(diff * diff)
     else:
-        identification_error = torch.zeros((), dtype=_DTYPE, device=device)
+        identification_error = torch.zeros((), dtype=_DTYPE, device=_DEVICE)
 
     return {
         "thermal_compliance": thermal_compliance,

@@ -2,7 +2,7 @@ name: torch_fem_thermal_mesh
 version: "0.1.0"
 description: >
   torch-fem SolidHeat HEX8 heat conduction with SIMP conductivity and PyTorch autograd.
-  Steady solves use CUDA when available, and transient solves use backward Euler on the CPU.
+  Steady conduction and the backward Euler time loop use CUDA when available.
 build_config:
   package_data:
     - ["./mosaic_shared", "/tesseract/mosaic_shared"]

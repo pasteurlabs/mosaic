@@ -73,11 +73,6 @@ for _key in ("fenics_heat", "dealii_heat", "firedrake_heat", "torch_fem_thermal"
     if _key in _SOLVERS:
         _SOLVERS[_key].input_overrides = {"k_max": K_MAX, "p_exp": P_EXP}
 
-# Route only this problem to the CPU runner. The steady solver uses CUDA
-# when available, while the transient loop uses torch-fem's SciPy solves.
-if "torch_fem_thermal" in _SOLVERS:
-    _SOLVERS["torch_fem_thermal"].uses_gpu = False
-
 problem = Problem(
     name="thermal-transient",
     category_label="Heat transfer",

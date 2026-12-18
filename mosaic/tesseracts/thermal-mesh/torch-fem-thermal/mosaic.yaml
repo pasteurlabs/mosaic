@@ -3,16 +3,18 @@ backend: pytorch
 family: fem
 scheme: "FEM HEX8 heat conduction (SIMP, PyTorch autograd adjoint)"
 discretization: FE
-numerics: "CG+Jacobi (steady GPU), direct SciPy (transient CPU)"
+numerics: "Jacobi-preconditioned CG on GPU (steady and transient, stol=1e-6)"
 ad_strategy: hybrid
 differentiable: true
 gradient_method: >
   Each VJP rebuilds the model and reruns the forward solve. PyTorch autograd
   uses torch-fem's implicit adjoint for all requested outputs together, with
   one transposed solve for steady conduction or one per backward Euler step
-  for thermal-transient. The transient loop keeps the full autograd graph by
-  default. With adjoint_checkpoints, torch.utils.checkpoint stores the starting
-  temperature of each uniform segment and recomputes each segment once in backward.
+  for thermal-transient. Both problems use Jacobi-preconditioned CG on the GPU
+  with stol=1e-6 for every forward and adjoint solve.
+  The transient loop keeps the full autograd graph by default. With
+  adjoint_checkpoints, torch.utils.checkpoint saves the temperature at the start
+  of each uniform segment and recomputes each segment once in backward.
 uses_gpu: true
 internal_dtype: float64
 doc_url: "https://github.com/meyer-nils/torch-fem"
@@ -36,19 +38,26 @@ interventions:
           the old and new internal fluxes (trapezoidal rule) and has no option
           for the backward Euler scheme used by the discrete reference.
         notes: >
-          At 1,122 DOFs (32x16x1), the tape uses only tens of KB per step,
-          so checkpointing saves less memory than in Firedrake. The direct
-          solver refactorizes the matrix at every forward and backward step.
+          The forward loop and checkpoint replay use the same assembled
+          system. Each backward step solves the transposed system. On CUDA
+          the system is assembled directly in COO from the mass pattern:
+          with torch.use_deterministic_algorithms on, the backward through
+          assemble_matrix failed on CUDA with "expected scalar type Long but
+          found Bool" (torch 2.5.1+cu121, T4). The exact PyTorch operation
+          was not isolated.
         evidence: >
           torch-fem 0.12.1, src/torchfem/base.py, Heat.time_integration
-          (residual and tangent).
+          (residual and tangent). With the COO assembly, a T4 run
+          (2026-12-18) matched the exact discrete references to 4.7e-8
+          (forward) and 2.8e-8 (gradient). It equals assemble_matrix exactly
+          on CPU.
     provenance: contributor
   - id: gpu-device
     title: Runs the solver on the GPU
     level: L0
     necessity: choice
     what: >
-      Runs steady conduction on the GPU when available.
+      Runs steady and transient conduction on the GPU when available.
     why:
       heat:
         consequences: []
@@ -56,6 +65,14 @@ interventions:
           No comparison with the CPU exists.
         notes: >
           The tesseract has run on the GPU since its first version.
+      heat-transient:
+        consequences: []
+        symptom: >
+          The CPU path uses direct SciPy solves on these meshes. On the
+          GPU each forward and adjoint step uses Jacobi-preconditioned
+          CG with stol=1e-6.
+        evidence: >
+          _SOLVE_KWARGS and _transient_heat in tesseract_api.py.
     provenance: maintainer-authored
   - id: global-default-device
     title: Matches torch's default device and dtype to the model
@@ -83,8 +100,8 @@ interventions:
     necessity: choice
     what: >
       On the GPU, passes method="cg" and preconditioner="jacobi" to
-      model.solve for the forward and adjoint solves. On the CPU torch-fem
-      chooses.
+      model.solve and to each differentiable_sparse_solve. Both reuse
+      these settings in backward. On the CPU torch-fem chooses.
     why:
       heat:
         consequences: [too-slow]
