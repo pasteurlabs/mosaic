@@ -11,6 +11,9 @@ gradient_method: >
   forward solve at the requested density and source, then solves one adjoint system
   for each output with a nonzero cotangent, all with MUMPS. The tape and the
   compiled forms are reused across calls that differ only in density and source.
+  With the thermal-transient time loop, each gradient call records a fresh tape that
+  keeps every step (no checkpointing), then solves one adjoint sweep per output with
+  a nonzero cotangent.
 uses_gpu: false
 internal_dtype: float64
 doc_url: "https://fenicsproject.org/"
@@ -86,6 +89,17 @@ interventions:
           and conductivity_recovery_bfgs reached a final/initial misfit of
           0.02779 against 0.00020 with the nodal adjoint.
         evidence: "#167; #184, notes; comment above NodalSquaredErrorBlock."
+      heat-transient:
+        consequences: [cannot-express]
+        symptom: >
+          Legacy FEniCS has no vertex quadrature on hexahedra to express
+          the nodal sum at the final temperature as a UFL integral.
+        notes: >
+          The transient solve uses the same block as heat. The gradient
+          measurements for the earlier integral approximation are from heat.
+        evidence: >
+          _transient_heat calls nodal_squared_error on the final temperature.
+          See NodalSquaredErrorBlock in tesseract_api.py.
     provenance: maintainer-authored
   - id: mpi-processes
     title: Runs larger meshes on several MPI processes

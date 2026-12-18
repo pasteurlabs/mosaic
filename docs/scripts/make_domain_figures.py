@@ -537,6 +537,55 @@ def fig_thermal_mesh() -> str:
     )
 
 
+# ── H: transient heat conduction, decay of a single mode ────────────────────
+
+
+def fig_thermal_transient() -> str:
+    left, right, width = 64, 456, 200
+    base, height = 248, 132
+    temp = (
+        f'<linearGradient id="temp" gradientUnits="userSpaceOnUse" x1="0" y1="{base}" x2="0" y2="{base - height}">'
+        f'<stop offset="0" stop-color="#c9d3ea"/><stop offset="0.55" stop-color="{SAFFRON}"/>'
+        f'<stop offset="1" stop-color="{ACCENT}"/></linearGradient>'
+    )
+
+    def profile(x: int, amplitude: float) -> str:
+        # Both plots use the same scale. At t_end = 1/λ the amplitude is 1/e.
+        curve = _path(
+            [
+                (x + width * u, base - height * amplitude * math.sin(math.pi * u / 2))
+                for u in _frange(0, 1, 0.025)
+            ]
+        )
+        return (
+            f'<path d="M{x},{base - height} h{width}" stroke="{MUTED}" stroke-dasharray="4 4"/>'
+            f'<path d="{curve} L{x + width},{base} Z" fill="url(#temp)"/>'
+            f'<path d="{curve}" fill="none" stroke="{ACCENT}" stroke-width="2.5"/>'
+            + _arrow(x, base, x, base - height - 16, "ink", 1.5)
+            + _arrow(x, base, x + width + 12, base, "ink", 1.5)
+            + f'<text x="{x - 12}" y="{base - height}" class="label" text-anchor="end">{_m("T")}</text>'
+            f'<text x="{x}" y="{base + 21}" class="small" text-anchor="middle">0</text>'
+            f'<text x="{x + width}" y="{base + 21}" class="label" text-anchor="middle">{_m("L")}{_sub("x")}</text>'
+        )
+
+    parts = [
+        _label(left, 40, "Initial temperature", "sinusoidal profile"),
+        _label(right, 40, "Final temperature", "amplitude reduced to 1/e", quiet=True),
+        profile(left, 1.0),
+        profile(right, math.exp(-1)),
+        _arrow(288, 138, 432, 138),
+        '<text x="360" y="125" class="small" text-anchor="middle">backward Euler steps</text>',
+        _arrow(432, 204, 288, 204, "accent"),
+        f'<text x="360" y="224" class="small" text-anchor="middle" style="fill:{ACCENT}">gradient</text>',
+        _objective("Full tape and checkpointing", 358, key="Compare"),
+    ]
+    return _svg(
+        "".join(parts),
+        "Heat transfer in a cooling slab with a full tape or checkpointing",
+        temp,
+    )
+
+
 # ── F2: periodic box, Taylor–Green decay ─────────────────────────────────────
 
 
@@ -721,6 +770,7 @@ FIGURES = {
     "setup_ns_3d.svg": fig_ns_3d_grid,
     "setup_structural.svg": fig_structural_mesh,
     "setup_heat.svg": fig_thermal_mesh,
+    "setup_heat_transient.svg": fig_thermal_transient,
 }
 
 

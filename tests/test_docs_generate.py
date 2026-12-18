@@ -81,6 +81,8 @@ def test_solver_sections_list_the_setups_each_solver_runs():
     solvers = {s["name"]: s for group in collect_solvers().values() for s in group}
     assert "ns-2d-cylinder" not in solvers["exponax_navier_stokes_grid"]["setups_run"]
     assert "ns-2d-periodic" in solvers["pict_navier_stokes_grid"]["setups_run"]
+    assert "heat-transient" in solvers["firedrake_heat_thermal_mesh"]["setups_run"]
+    assert "heat-transient" not in solvers["jax_fem_thermal_mesh"]["setups_run"]
 
 
 def test_solver_cards_list_exclusions():

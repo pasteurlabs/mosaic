@@ -11,7 +11,10 @@ gradient_method: >
   forward solve at the requested density and source, then solves one adjoint system
   for each output with a nonzero cotangent, all with MUMPS. The tape, the forward
   and adjoint solvers and the MUMPS symbolic factorization are reused across calls
-  that differ only in density and source.
+  that differ only in density and source. With the thermal-transient time loop, each
+  gradient call records a fresh tape and differentiates the cotangent-weighted sum of
+  both outputs in one adjoint sweep; with adjoint_checkpoints the tape keeps that many
+  snapshots and recomputes the rest (Revolve).
 uses_gpu: false
 internal_dtype: float64
 doc_url: "https://www.firedrakeproject.org/"
@@ -45,6 +48,23 @@ interventions:
           be written in UFL, which Firedrake's custom quadrature may allow,
           was not checked.
         evidence: "#162; #167, summary; #184; current form from #229."
+      heat-transient:
+        consequences: []
+        symptom: >
+          Firedrake can express the final nodal misfit in UFL using lumped
+          quadrature. The default quadrature gives a different objective.
+        notes: >
+          _transient_heat combines the misfit and compliance cotangents in
+          one seed at the final temperature for a single adjoint sweep.
+          On the steady 16x8x1 Q1 hex slab, the UFL form
+          (T - T_target)**2 / m_lumped * dx(degree=1, scheme="lump"), with
+          m_lumped assembled using the same rule, matched the nodal sum to
+          1.4e-16 relative. Its gradient matched central differences to
+          1.1e-10. These checks did not cover a transient rollout with
+          or without checkpointing.
+        evidence: >
+          PR #410, 2026-12-15 comment (Firedrake 2026.4.0, steady solve
+          and functional check). See _transient_heat in tesseract_api.py.
     provenance: contributor
   - id: mpi-processes
     title: Runs larger meshes on several MPI processes

@@ -16,8 +16,8 @@ Objective:
 Source-identification objective:
     E = Σ_i (T_i − T_target_i)^2
 
-Gradients (rho and source) flow through `torch.autograd` over the entire
-FE solve thanks to `model.solve(differentiable_parameters=...)` in torch-fem.
+PyTorch autograd differentiates the steady SolidHeat solve or the sequence of
+torch-fem sparse solves in backward Euler. Both objectives use the final temperature.
 """
 
 from typing import Any
@@ -33,8 +33,10 @@ from mosaic_shared.problems.thermal_mesh import (
 from mosaic_shared.schema_types import make_differentiable
 from pydantic import Field
 from tesseract_core.runtime import ShapeDType
+from torch.utils.checkpoint import checkpoint, set_checkpoint_early_stop
 from torchfem import SolidHeat
 from torchfem.materials import IsotropicConductivity3D
+from torchfem.sparse import differentiable_sparse_solve
 
 
 class InputSchema(make_differentiable(_CanonicalInputSchema, ["rho", "source"])):
@@ -47,6 +49,16 @@ class InputSchema(make_differentiable(_CanonicalInputSchema, ["rho", "source"]))
     p_exp: float = Field(
         default=3.0,
         description="SIMP penalisation exponent p (k(ρ) = k_min + (k_max−k_min)·ρ^p).",
+    )
+
+    adjoint_checkpoints: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "thermal-transient only: keep this many temperature snapshots in memory "
+            "and recompute each segment once during backpropagation (torch.utils.checkpoint). "
+            "None keeps the full autograd graph."
+        ),
     )
 
 
@@ -62,20 +74,11 @@ class OutputSchema(
 # Device
 # ---------------------------------------------------------------------------
 
-# Auto-detect CUDA.  torch-fem internally allocates many auxiliary index /
-# buffer tensors via ``torch.arange(...)`` / ``torch.zeros(...)`` without an
-# explicit ``device=`` kwarg, so we set ``torch.set_default_device(_DEVICE)``
-# below to ensure those allocations land on the chosen device instead of
-# silently reverting to CPU (which would trigger device mismatches once our
-# mesh / material / force tensors are on CUDA).
+# Explicit CG keeps both steady and transient solves on CUDA. By default,
+# torch-fem solves systems below 10,000 degrees of freedom directly on CPU.
 #
-# Sparse linear solve: on GPU we use Jacobi-preconditioned CG in torch, so the
-# forward and adjoint solves stay on the device.  On CPU-only hosts torch-fem
-# picks the solver automatically (SciPy).
-#
-# The CG stops at a relative residual of 1e-6 instead of torch-fem's 1e-10. No
-# check changes between 1e-12 and 1e-6; on the small forward meshes CG reaches
-# round-off before its first residual test either way.
+# The steady benchmark's checks were unchanged from 1e-12 to 1e-6. On its
+# small forward meshes CG reached round-off before its first residual test.
 _DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 _SOLVE_KWARGS: dict[str, Any] = (
     {"method": "cg", "preconditioner": "jacobi", "stol": 1e-6}
@@ -84,15 +87,9 @@ _SOLVE_KWARGS: dict[str, Any] = (
 )
 _DTYPE = torch.float64  # torch-fem defaults to float64 for solver stability
 
-# torch-fem internals assume torch.get_default_dtype() matches the tensors we
-# pass in (see sparse.py:eval_residual where the NR solver allocates a DU in
-# default dtype and assigns into it from our float64 BC tensors).  Align the
-# global default so the Newton iterate, BC buffer, and residual are all
-# float64 end-to-end.  Similarly, align the default device so torch-fem's
-# internal ``torch.zeros/arange(...)`` calls land on the same device as the
-# tensors we construct explicitly with ``device=_DEVICE``.
+# torch-fem allocates auxiliary tensors without explicit dtype or device.
+# Match the dtype globally and scope the device to each forward and backward.
 torch.set_default_dtype(_DTYPE)
-torch.set_default_device(_DEVICE)
 torch.use_deterministic_algorithms(True, warn_only=True)
 
 
@@ -109,8 +106,8 @@ def _build_mesh(
     points_np: np.ndarray, cells_np: np.ndarray
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Convert numpy mesh arrays to torch tensors on the chosen device."""
-    nodes = torch.as_tensor(points_np, dtype=_DTYPE, device=_DEVICE)
-    elements = torch.as_tensor(cells_np, dtype=torch.long, device=_DEVICE)
+    nodes = torch.as_tensor(points_np, dtype=_DTYPE)
+    elements = torch.as_tensor(cells_np, dtype=torch.long)
     return nodes, elements
 
 
@@ -123,14 +120,14 @@ def _build_bc_tensors(
     - Neumann face flux: q_n integrated over the boundary faces whose nodes
       are all marked by the mask (the right face, or a strip of it).
 
-    All boundary-condition tensors are allocated on _DEVICE with the
+    All boundary-condition tensors are allocated on the model device with the
     appropriate dtype (bool for the constraints mask, _DTYPE for the nodal
     temperature/heat-flux values) so they can be assigned directly to the
     corresponding ``model.*`` properties without a device hop.
     """
-    constraints = torch.zeros(n_nodes, 1, dtype=torch.bool, device=_DEVICE)
-    temperatures = torch.zeros(n_nodes, 1, dtype=_DTYPE, device=_DEVICE)
-    heat_flux = torch.zeros(n_nodes, 1, dtype=_DTYPE, device=_DEVICE)
+    constraints = torch.zeros(n_nodes, 1, dtype=torch.bool)
+    temperatures = torch.zeros(n_nodes, 1, dtype=_DTYPE)
+    heat_flux = torch.zeros(n_nodes, 1, dtype=_DTYPE)
 
     # --- Dirichlet ---
     d_bc = bc_dict.get("dirichlet") or {}
@@ -152,11 +149,9 @@ def _build_bc_tensors(
                 if d_vals.size > 0
                 else np.zeros(constrained.size, dtype=np.float64)
             )
-            c_idx = torch.as_tensor(constrained, dtype=torch.long, device=_DEVICE)
+            c_idx = torch.as_tensor(constrained, dtype=torch.long)
             constraints[c_idx, 0] = True
-            temperatures[c_idx, 0] = torch.as_tensor(
-                prescribed, dtype=_DTYPE, device=_DEVICE
-            )
+            temperatures[c_idx, 0] = torch.as_tensor(prescribed, dtype=_DTYPE)
 
     # --- Neumann flux (uniform q_n) on the marked boundary faces ---
     n_bc = bc_dict.get("neumann") or {}
@@ -172,14 +167,14 @@ def _build_bc_tensors(
         mask[: min(n_nodes, n_mask.size)] = n_mask[:n_nodes] > 0
         if mask.any():
             heat_flux = model.integrate_surface_load(
-                torch.as_tensor(mask, device=_DEVICE),
-                torch.tensor([float(n_vals[0, 0])], dtype=_DTYPE, device=_DEVICE),
+                torch.as_tensor(mask),
+                torch.tensor([float(n_vals[0, 0])], dtype=_DTYPE),
             )
 
     return constraints, temperatures, heat_flux
 
 
-def _forward_torchfem(
+def _build_model(
     points_np: np.ndarray,
     cells_np: np.ndarray,
     bc_dict: dict,
@@ -187,28 +182,14 @@ def _forward_torchfem(
     source_t: torch.Tensor,
     k_max: float,
     p_exp: float,
-    differentiable_params: tuple | None,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Run a torch-fem SolidHeat forward solve and return (T_nodal, f_internal).
-
-    Notes:
-        - ``rho_t`` and ``source_t`` are (n_cells,) tensors on ``_DEVICE``.  If
-          ``differentiable_params`` is not None they must be leaves with
-          ``requires_grad=True`` (or share a graph with one).
-        - SIMP is implemented by scaling ``material.KAPPA`` by
-          ``k_min_ratio + (1 - k_min_ratio) * rho^p`` after ``.vectorize``;
-          the base material is created at ``kappa = k_max`` so the final
-          per-element conductivity is ``k = k_max · (k_min_ratio + (1-k_min_ratio)·ρ^p)
-          = k_min + (k_max-k_min)·ρ^p``.
-        - The source contributes to ``model.heat_flux`` through ``source_t``; if
-          ``source_t`` is a live autograd leaf its grad flows back too.
-    """
+) -> tuple[SolidHeat, torch.Tensor]:
+    """Build the SIMP model and return the Neumann load separately for compliance."""
     n_nodes = points_np.shape[0]
 
     nodes, elements = _build_mesh(points_np, cells_np)
 
     # Base material at k_max; we scale per-element below via SIMP.
-    material = IsotropicConductivity3D(kappa=float(k_max))
+    material = IsotropicConductivity3D(kappa=float(k_max), rho=1.0)
     model = SolidHeat(nodes, elements, material)
 
     # Vectorise the material across elements (creates KAPPA of shape (n_elem, 3, 3))
@@ -236,19 +217,77 @@ def _forward_torchfem(
     model.temperatures = temperatures
     model.heat_flux = heat_flux_final
 
-    # Linear solve (solver choice: see ``_SOLVE_KWARGS`` above).  The returned
-    # tensor path goes through SolidHeat's custom autograd so gradients flow
-    # back to differentiable_parameters on _DEVICE.
-    u_k, f_k, *_ = model.solve(
-        differentiable_parameters=differentiable_params,
-        **_SOLVE_KWARGS,
-    )
-    # Return u (nodal T), f_k (full internal force = f_ext at equilibrium),
-    # and the Neumann-only sub-force needed to compute the boundary integral
-    # ∮_Γ_N q_n T dΓ = f_Neumann^T · T.  Without this split, compliance and
-    # source-gradient would pick up the volumetric source contribution too,
-    # which disagrees with the peer solvers that integrate over Γ_N only.
-    return u_k, f_k, heat_flux_base
+    return model, heat_flux_base
+
+
+# mosaic-intervention: backward-euler
+def _transient_heat(
+    model: SolidHeat, transient: dict, adjoint_checkpoints: int | None
+) -> torch.Tensor:
+    """Solve (M + dt K) T_new = M T_old + dt (f + q) with unit heat capacity.
+
+    SolidHeat.time_integration uses the trapezoidal rule. Here torch-fem assembles
+    both matrices once and its differentiable sparse solve handles every step.
+    Autograd keeps the full graph by default. With checkpoints, uniform segments
+    replace Revolve's schedule: save each segment's initial temperature and replay
+    that segment once in backward, holding its intermediate states during replay.
+    """
+    dt = float(transient["dt"][0])
+    steps = transient["steps"]
+    constrained = model.constraints.ravel().nonzero().ravel()
+    m = model.integrate_mass()
+    k = model.k0()
+    mass = model.assemble_matrix(m, constrained)
+    if k.is_cuda and k.requires_grad:
+        # In deterministic mode the backward through assemble_matrix fails on
+        # CUDA (torch 2.5.1: expected Long but found Bool), so assemble directly
+        # in COO. Mass has the same sorted pattern and the same zeros and
+        # identity entries on constrained rows and columns.
+        ij = mass.to_sparse_coo().indices()
+        val = torch.zeros_like(mass.values())
+        val.index_add_(0, model.k_map, (m + dt * k).ravel())
+        val = torch.where(model.constraints.ravel()[ij].any(0), mass.values(), val)
+        system = torch.sparse_coo_tensor(ij, val, mass.shape, is_coalesced=True)
+    else:
+        system = model.assemble_matrix(m + dt * k, constrained)
+        if system.requires_grad:
+            # Accumulate step gradients in COO to avoid CSR additions without MKL.
+            system = system.to_sparse_coo()
+
+    # assemble_matrix eliminates constrained columns and inserts identity rows.
+    # The two mass terms on prescribed nodes cancel since g is constant in time.
+    # Move K g to the load and let the identity rows carry g forward from t = 0.
+    g = model.temperatures
+    kg = model.assemble_rhs(k @ g[model.elements])
+    load = dt * (model.heat_flux.ravel() - kg)
+    load[constrained] = 0.0
+    temperature = torch.zeros_like(g.ravel())
+    initial = transient["initial_temperature"][: model.n_nod]
+    temperature[: len(initial)] = torch.tensor(initial, dtype=_DTYPE)
+    temperature[constrained] = g.ravel()[constrained]
+
+    def advance(T: torch.Tensor, count: int) -> torch.Tensor:
+        for _ in range(count):
+            # torch-fem saves these settings for the transposed solve in backward.
+            T = differentiable_sparse_solve(system, mass @ T + load, **_SOLVE_KWARGS)
+        return T
+
+    if adjoint_checkpoints is None or not system.requires_grad:
+        return advance(temperature, steps)
+
+    segments = min(adjoint_checkpoints, steps)
+    length, extra = divmod(steps, segments)
+    # In PyTorch 2.5, stopping inside the last sparse solve can keep the
+    # replayed tensors alive until garbage collection. Finish the segment.
+    with set_checkpoint_early_stop(False):
+        for i in range(segments):
+            temperature = checkpoint(
+                advance, temperature, length + (i < extra), use_reentrant=False
+            )
+    return temperature
+
+
+# mosaic-intervention-end: backward-euler
 
 
 def _apply_core(inputs_dict: dict, want_grad: bool) -> dict:
@@ -273,25 +312,28 @@ def _apply_core(inputs_dict: dict, want_grad: bool) -> dict:
     k_max = float(inputs_dict.get("k_max", 1.0))
     p_exp = float(inputs_dict.get("p_exp", 3.0))
 
-    rho_t = torch.as_tensor(rho_np, dtype=_DTYPE, device=_DEVICE)
-    source_t = torch.as_tensor(source_np, dtype=_DTYPE, device=_DEVICE)
-    if want_grad:
-        rho_t.requires_grad_(True)
-        source_t.requires_grad_(True)
-        diff_params = (rho_t, source_t)
-    else:
-        diff_params = None
-
-    u_k, _f_k, f_neumann = _forward_torchfem(
-        points_np,
-        cells_np,
-        inputs_dict["boundary_conditions"],
-        rho_t,
-        source_t,
-        k_max,
-        p_exp,
-        diff_params,
-    )
+    transient = inputs_dict.get("transient")
+    with _DEVICE:
+        rho_t = torch.as_tensor(rho_np, dtype=_DTYPE).requires_grad_(want_grad)
+        source_t = torch.as_tensor(source_np, dtype=_DTYPE).requires_grad_(want_grad)
+        model, f_neumann = _build_model(
+            points_np,
+            cells_np,
+            inputs_dict["boundary_conditions"],
+            rho_t,
+            source_t,
+            k_max,
+            p_exp,
+        )
+        if transient is None:
+            u_k, *_ = model.solve(
+                differentiable_parameters=(rho_t, source_t) if want_grad else None,
+                **_SOLVE_KWARGS,
+            )
+        else:
+            u_k = _transient_heat(
+                model, transient, inputs_dict.get("adjoint_checkpoints")
+            )
 
     # Compliance C = ∮_Γ_N q_n · T dΓ = f_Neumann^T · T (boundary work only,
     # not the total internal work).  Using f_k (full internal force) would add
@@ -342,12 +384,7 @@ def vector_jacobian_product(
     vjp_outputs: set[str],
     cotangent_vector: dict[str, Any],
 ) -> dict[str, Any]:
-    """VJP via torch.autograd.grad through the torch-fem SolidHeat solve.
-
-    Supports gradients w.r.t. ``rho`` and ``source``; both flow through
-    ``differentiable_parameters=(rho, source)`` — torch-fem's custom autograd
-    implements the implicit-function adjoint for the linear FE system.
-    """
+    """Differentiate both outputs together through the steady solve or time loop."""
     assert vjp_inputs <= {"rho", "source"}
     assert vjp_outputs <= {"thermal_compliance", "identification_error"}
 
@@ -374,7 +411,7 @@ def vector_jacobian_product(
             continue
         ct_val = cotangent_vector[key]
         ct_t = torch.as_tensor(
-            np.asarray(ct_val, dtype=np.float64), dtype=_DTYPE, device=_DEVICE
+            np.asarray(ct_val, dtype=np.float64), dtype=_DTYPE, device=tensor.device
         )
         if ct_t.ndim == 0 and tensor.ndim == 0:
             loss_terms.append(tensor * ct_t)
@@ -410,7 +447,8 @@ def vector_jacobian_product(
         targets.append(source_t)
         keys.append("source")
 
-    grads = torch.autograd.grad(loss, targets, allow_unused=True)
+    with rho_t.device:
+        grads = torch.autograd.grad(loss, targets, allow_unused=True)
 
     for key, g in zip(keys, grads, strict=False):
         n_full = n_rho if key == "rho" else n_source
