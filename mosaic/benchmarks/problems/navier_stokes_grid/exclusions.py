@@ -76,6 +76,15 @@ EXPLICIT_CENTRAL_UNSTABLE_CHAIN = Exclusion(
     "disagree at every ε a float32 run resolves. Where they grow fast enough, "
     "the chain from the ground-truth state diverges",
 )
+DAFOAM_CHANNEL_ONLY = Exclusion(
+    ExclusionCategory.NOT_IMPLEMENTED,
+    "this tesseract sets up only the cylinder channel, not periodic boxes",
+)
+DAFOAM_NO_INITIAL_STATE_INPUT = Exclusion(
+    ExclusionCategory.CATEGORICAL,
+    "DAFoam's adjoint has no input for the initial state, so it cannot "
+    "differentiate with respect to v0",
+)
 OPENFOAM_NO_VJP = Exclusion(
     ExclusionCategory.CATEGORICAL,
     "OpenFOAM has no VJP to benchmark",
@@ -122,6 +131,12 @@ def register(problem: Problem) -> None:
         "forward/baseline",
         {"pict": PICT_PISO_SPLITTING_FLOOR, "exponax": EXPONAX_EXACT_TGV},
     )
+    problem.exclude("forward/baseline", {"dafoam": DAFOAM_CHANNEL_ONLY})
+    problem.exclude("forward/agreement", {"dafoam": DAFOAM_CHANNEL_ONLY})
+    problem.exclude("forward/tgv_nu_sweep", {"dafoam": DAFOAM_CHANNEL_ONLY})
+    problem.exclude("forward/physical_laws", {"dafoam": DAFOAM_CHANNEL_ONLY})
+    problem.exclude("forward/kolmogorov_laminar", {"dafoam": DAFOAM_CHANNEL_ONLY})
+    problem.exclude("forward/kolmogorov", {"dafoam": DAFOAM_CHANNEL_ONLY})
     problem.exclude("forward/cylinder", _OBSTACLE_GATE)
     problem.exclude("forward/tgv_nu_sweep", {"openfoam": OPENFOAM_COLLOCATED_TGV})
     problem.exclude("forward/kolmogorov", {"warp_ns": EXPLICIT_CENTRAL_UNSTABLE})
@@ -129,10 +144,14 @@ def register(problem: Problem) -> None:
     # Cost
     for key in ("cost/spatial_cost", "cost/temporal_cost", "cost/vjp_cost/by_N"):
         problem.exclude(key, {"pict": PICT_LATENCY_BOUND_SOLVES})
+    problem.exclude("cost/spatial_cost", {"dafoam": DAFOAM_CHANNEL_ONLY})
+    problem.exclude("cost/temporal_cost", {"dafoam": DAFOAM_CHANNEL_ONLY})
     problem.exclude("cost/vjp_cost", {"openfoam": OPENFOAM_NO_VJP})
+    problem.exclude("cost/vjp_cost", {"dafoam": DAFOAM_NO_INITIAL_STATE_INPUT})
 
     # Gradient — suite-level, covers every gradient/* below
     problem.exclude("gradient", {"openfoam": OPENFOAM_NON_DIFFERENTIABLE_GRAD})
+    problem.exclude("gradient", {"dafoam": DAFOAM_NO_INITIAL_STATE_INPUT})
     problem.exclude(
         "gradient/chain_fd_check",
         {"warp_ns": EXPLICIT_CENTRAL_UNSTABLE_CHAIN},
