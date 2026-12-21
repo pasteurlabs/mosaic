@@ -55,17 +55,17 @@ colorama==0.4.6 ; sys_platform == 'win32'
     # via typer
 cryptography==51.0.1
     # via google-auth
-databricks-sdk==0.175.0
+databricks-sdk==0.178.0
     # via mlflow-skinny
 debugpy==1.8.22
     # via tesseract-core
 docker==7.2.0
     # via mosaic-bench
-fastapi==0.163.1
+fastapi==0.168.0
     # via
     #   mlflow-skinny
     #   tesseract-core
-filelock==4.5.3
+filelock==4.7.0
     # via mosaic-bench
 frozenlist==1.8.0
     # via
@@ -79,7 +79,7 @@ gitdb==4.0.12
     # via gitpython
 gitpython==3.2.1
     # via mlflow-skinny
-google-auth==2.63.5
+google-auth==2.63.7
     # via databricks-sdk
 h11==0.16.0
     # via uvicorn
@@ -124,19 +124,21 @@ lazy-importer==0.1.0 ; python_full_version < '3.15'
     # via importlib-metadata
 lz4==4.4.5
     # via tesseract-core
-markdown-it-py==4.3.0
+markdown-it-py==4.4.0
     # via rich
 markupsafe==3.0.4
     # via jinja2
 mdurl==0.1.2
     # via markdown-it-py
+meteorjson==3.13.0
+    # via tesseract-core
 ml-dtypes==0.7.0
     # via
     #   jax
     #   jaxlib
-mlflow-skinny==3.18.0
+mlflow-skinny==3.18.1
     # via tesseract-core
-multidict==7.2.1
+multidict==7.3.0
     # via
     #   aiobotocore
     #   aiohttp
@@ -165,24 +167,22 @@ numpy==2.5.5 ; python_full_version >= '3.12'
     #   tesseract-core
 nvidia-ml-py==13.620.70
     # via mosaic-bench
-opentelemetry-api==1.46.1
+opentelemetry-api==1.46.2
     # via
     #   fastapi
     #   mlflow-skinny
     #   opentelemetry-sdk
     #   opentelemetry-semantic-conventions
-opentelemetry-proto==1.46.1
+opentelemetry-proto==1.46.2
     # via mlflow-skinny
-opentelemetry-sdk==1.46.1
+opentelemetry-sdk==1.46.2
     # via mlflow-skinny
-opentelemetry-semantic-conventions==0.67b1
+opentelemetry-semantic-conventions==0.67b2
     # via opentelemetry-sdk
 opt-einsum==3.4.0
     # via jax
 optax==0.2.9
     # via mosaic-bench
-orjson==3.13.0
-    # via tesseract-core
 packaging==26.4
     # via
     #   altair
@@ -197,7 +197,7 @@ propcache==0.5.4
     # via
     #   aiohttp
     #   yarl
-protobuf==7.37.0
+protobuf==7.37.1
     # via
     #   databricks-sdk
     #   mlflow-skinny
@@ -208,17 +208,17 @@ pyasn1==0.6.5
     # via pyasn1-modules
 pyasn1-modules==0.4.2
     # via google-auth
-pybase64==1.5.2
+pybase64==1.5.3
     # via tesseract-core
 pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
     # via cffi
-pydantic==2.14.3
+pydantic==2.14.4
     # via
     #   fastapi
     #   mlflow-skinny
     #   tesseract-core
     #   typer
-pydantic-core==2.50.4
+pydantic-core==2.50.5
     # via pydantic
 pygments==2.21.0
     # via rich
@@ -229,11 +229,11 @@ python-dateutil==2.9.0.post0
     #   pandas
 python-dotenv==1.2.4
     # via mlflow-skinny
-python-multipart==0.0.34
+python-multipart==0.0.37
     # via mlflow-skinny
 pywin32==312 ; sys_platform == 'win32'
     # via docker
-pyyaml==6.0.4
+pyyaml==6.0.5
     # via
     #   mlflow-skinny
     #   mosaic-bench
@@ -279,11 +279,11 @@ smmap==5.0.3
     # via gitdb
 sqlparse==0.6.1
     # via mlflow-skinny
-starlette==1.10.0
+starlette==1.11.2
     # via
     #   fastapi
     #   mlflow-skinny
-tesseract-core==1.16.1
+tesseract-core==1.17.0
     # via
     #   mosaic-bench
     #   tesseract-jax
@@ -291,7 +291,7 @@ tesseract-jax==0.4.0 ; python_full_version < '3.12'
     # via mosaic-bench
 tesseract-jax==0.5.1 ; python_full_version >= '3.12'
     # via mosaic-bench
-typer==0.29.1
+typer==0.29.3
     # via
     #   mosaic-bench
     #   tesseract-core
@@ -317,13 +317,13 @@ typing-inspection==0.4.5
     #   pydantic
 tzdata==2026.6 ; sys_platform == 'emscripten' or sys_platform == 'win32'
     # via pandas
-urllib3==2.8.0
+urllib3==2.8.1
     # via
     #   botocore
     #   databricks-sdk
     #   docker
     #   requests
-uvicorn==0.54.0
+uvicorn==0.56.0
     # via
     #   mlflow-skinny
     #   tesseract-core
