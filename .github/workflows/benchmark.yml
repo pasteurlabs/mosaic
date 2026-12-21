@@ -396,7 +396,10 @@ jobs:
 
       - name: Generate status snapshot (JSON)
         if: needs.plan.outputs.should_run == 'true'
-        run: uv run mosaic status --format json > snapshot.json
+        # The docs scoreboard reads mosaic-results/snapshot.json.
+        run: |
+          mkdir -p mosaic-results
+          uv run mosaic status --format json > mosaic-results/snapshot.json
 
       - name: Generate status report (markdown)
         if: needs.plan.outputs.should_run == 'true'
