@@ -29,7 +29,8 @@ from mosaic_shared.problems.thermal_mesh import (
 from mosaic_shared.problems.thermal_mesh import (
     OutputSchema as _CanonicalOutputSchema,
 )
-from pydantic import Field
+from mosaic_shared.problems.thermal_mesh import check_steady
+from pydantic import Field, model_validator
 from tesseract_core.runtime import ShapeDType
 
 # ---------------------------------------------------------------------------
@@ -66,6 +67,11 @@ class InputSchema(_CanonicalInputSchema):
             "reading files, and more processes did not make it faster."
         ),
     )
+
+    @model_validator(mode="after")
+    def _check_steady(self) -> "InputSchema":
+        check_steady(self, "deal.II heat")
+        return self
 
 
 class OutputSchema(_CanonicalOutputSchema):

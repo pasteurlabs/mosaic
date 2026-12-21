@@ -22,7 +22,9 @@ from mosaic_shared.problems.thermal_mesh import (
 from mosaic_shared.problems.thermal_mesh import (
     OutputSchema as _CanonicalOutputSchema,
 )
+from mosaic_shared.problems.thermal_mesh import check_steady
 from mosaic_shared.schema_types import make_differentiable
+from pydantic import model_validator
 from tesseract_core.runtime import ShapeDType
 from tesseract_core.runtime.tree_transforms import filter_func, flatten_with_paths
 
@@ -31,6 +33,11 @@ crt_file_path = os.path.dirname(__file__)
 
 class InputSchema(make_differentiable(_CanonicalInputSchema, ["rho", "source"])):
     """JAX-FEM thermal solver input schema."""
+
+    @model_validator(mode="after")
+    def _check_steady(self) -> "InputSchema":
+        check_steady(self, "JAX-FEM")
+        return self
 
 
 class OutputSchema(

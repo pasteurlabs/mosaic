@@ -79,6 +79,7 @@ PROBLEM_LABELS = {
     "ns-3d-grid": "Navier\u2013Stokes (3D)",
     "structural-mesh": "Structural mechanics",
     "thermal-mesh": "Heat transfer",
+    "thermal-transient": "Heat transfer",
 }
 
 # Schematic of each setup, drawn by docs/scripts/make_domain_figures.py. Path
@@ -92,6 +93,7 @@ SETUP_ILLUSTRATIONS = {
         "ns-3d",
         "structural",
         "heat",
+        "heat-transient",
     )
 }
 
@@ -125,6 +127,11 @@ SETUP_TAGLINES = {
     "heat": (
         "Invert for the conductivity field of a slab from its temperature, "
         "differentiating through a steady heat-conduction solve."
+    ),
+    "heat-transient": (
+        "Compare gradient accuracy, wall time and peak memory with a full tape "
+        "and with checkpointing as the number of time steps increases over a "
+        "fixed cooling period."
     ),
 }
 
@@ -249,10 +256,14 @@ EXPERIMENT_LABELS = {
     "fd_check": "Gradient against finite differences",
     "chain_fd_check": "Gradient through chained solver calls",
     "analytic_check": "Gradient against the analytic Taylor\u2013Green gradient",
+    "analytic_check/tape": "Density gradient against the analytic solution (full tape)",
+    "analytic_check/checkpoint": "Density gradient against the analytic solution (checkpointing)",
     "analytic_check_nu": "Viscosity gradient against the analytic gradient",
     "param_sweep": "Gradient accuracy across the control parameter",
     "horizon_sweep": "Gradient accuracy across rollout length",
     "horizon_sweep_limits": "How far gradients reach in rollout length",
+    "horizon_sweep_limits/tape": "VJP time, memory and step limits (full tape)",
+    "horizon_sweep_limits/checkpoint": "VJP time, memory and step limits (checkpointing)",
     "jacobian_svd": "Jacobian singular values",
     "jacobian_svd_steps20": "Jacobian singular values (20 steps)",
     "jacobian_svd_steps40": "Jacobian singular values (40 steps)",
@@ -520,20 +531,21 @@ def _fmt_mib(v: object) -> str:
 def _rank_cost(problem: str, setup: str) -> tuple[list[str], list[tuple], str] | None:
     """Rank by forward wall-clock, reporting forward and VJP time and memory.
 
-    Forward time comes from the ``spatial_cost`` sweep and VJP time from
-    ``vjp_cost/by_N``, both at the problem size the check tables compare the
-    solver's device class at (``scoreboard.comparison_n``). A solver without
-    a time at that size shows where it stopped, and forward-only solvers have
-    no VJP entry, which shows as "—". Sorted by forward time, GPU solvers
-    first, then the solvers left out. The forward pass's first call, which includes compilation and
-    setup, is shown next to it and does not affect the order. Peak memory is
+    Forward and VJP times come from the same sweeps and comparison point as
+    the check tables for the solver's device class (``scoreboard.comparison_n``).
+    A solver without a time there shows where it stopped. Forward-only solvers
+    show "—" for the VJP. Sorted by forward time, GPU solvers first, then the
+    solvers left out. The forward pass's first call includes compilation and
+    setup and does not affect the order. Peak memory is
     device memory for GPU solvers and container memory for CPU solvers.
     """
-    if not _owned(problem, setup, "cost", ["spatial_cost"]):
+    passes = scoreboard.cost_passes(setup)
+    forward = passes["Forward cost"]
+    if not _owned(problem, setup, "cost", [forward]):
         return None
     fwd, vjp = (
         scoreboard._times_by_n(scoreboard.cost_result(RESULTS_DIR, problem, exp))
-        for exp in ("spatial_cost", "vjp_cost/by_N")
+        for exp in (forward, passes["VJP cost"])
     )
     if len(fwd) < 2:
         return None
@@ -568,12 +580,17 @@ def _rank_cost(problem: str, setup: str) -> tuple[list[str], list[tuple], str] |
         if not v:
             return "—"
         n, m = v
+        point = scoreboard.cost_point(setup, n)
         if m is None:
-            return f"— (stops at N={int(n)})"
-        return f"{m['mean']:.3g} s" + (f" @ N={int(n)}" if common is None else "")
+            return f"— (stops at {point})"
+        return f"{m['mean']:.3g} s" + (f" @ {point}" if common is None else "")
 
     def _at(label: str, common: float | None) -> str:
-        return f"{label} (N={int(common)})" if common is not None else label
+        return (
+            f"{label} ({scoreboard.cost_point(setup, common)})"
+            if common is not None
+            else label
+        )
 
     def _first(v: tuple[float, dict | None]) -> str:
         first = v[1]["first"] if v[1] else math.nan
@@ -617,7 +634,7 @@ def _rank_cost(problem: str, setup: str) -> tuple[list[str], list[tuple], str] |
             )
             for s, (fv, vv) in rows
         ],
-        "cost/spatial_cost",
+        f"cost/{forward}",
     )
 
 
@@ -931,10 +948,7 @@ def _params_block(
     params_path: Path | None, sub_params: list[tuple[str, Path]] | None = None
 ) -> list[str]:
     """Return QMD lines for a collapsible settings block."""
-    lines: list[str] = [
-        "",
-        "::: {.callout-note collapse='true' title='Settings'}",
-    ]
+    lines: list[str] = []
 
     if params_path is not None:
         params = _load_params(params_path)
@@ -954,7 +968,7 @@ def _params_block(
             if not params:
                 continue
             sweep = _sweep_line(params)
-            lines += ["", f"**`{name}`**"]
+            lines += ["", f"**{_exp_label(name)}**"]
             if sweep:
                 lines += ["", sweep]
             lines += [
@@ -964,8 +978,15 @@ def _params_block(
                 "```",
             ]
 
-    lines += ["", ":::"]
-    return lines
+    if not lines:
+        return []
+    return [
+        "",
+        "::: {.callout-note collapse='true' title='Settings'}",
+        *lines,
+        "",
+        ":::",
+    ]
 
 
 def _scan_results() -> dict[str, dict[str, dict[str, list[Path]]]]:
@@ -1180,7 +1201,6 @@ def generate_qmd_for_setup(
 
         for experiment in sorted(experiments.keys(), key=_exp_sort_key):
             pngs = experiments[experiment]
-            is_sub = "/" in experiment
 
             lines += ["::: {.exp-card}", ""]
             if experiment == "":
@@ -1188,21 +1208,19 @@ def generate_qmd_for_setup(
                 exp_desc = _plot_description(problem, suite, "")
                 if exp_desc:
                     lines += [exp_desc, ""]
+                # A combined chart can include nested runs, e.g. vjp_cost/by_steps.
+                suite_dir = RESULTS_DIR / problem / suite
                 sub_params = sorted(
-                    [
-                        (d.name, d / "params.json")
-                        for d in (RESULTS_DIR / problem / suite).iterdir()
-                        if d.is_dir()
-                    ],
-                    key=lambda t: t[0],
+                    (d.relative_to(suite_dir).as_posix(), d / "params.json")
+                    for d in suite_dir.rglob("*")
+                    if d.is_dir() and "_debug" not in str(d.relative_to(suite_dir))
                 )
                 lines += _params_block(None, sub_params=sub_params)
             else:
                 # Build label: for sub-experiments use "Parent (sub)" format
                 exp_label = _exp_label(experiment)
-                exp_dir_name = experiment.split("/", 1)[0] if is_sub else experiment
-                short_desc = _experiment_description(problem, suite, exp_dir_name)
-                plot_desc = _plot_description(problem, suite, exp_dir_name)
+                short_desc = _experiment_description(problem, suite, experiment)
+                plot_desc = _plot_description(problem, suite, experiment)
                 params_path = RESULTS_DIR / problem / suite / experiment / "params.json"
 
                 lines += [
@@ -1352,16 +1370,15 @@ def render_explorer(tree: dict) -> str:
         setup_label = setups[key]["setup"]
         page = setup_page(key)
         slabel = SUITE_LABELS.get(suite, suite.title())
-        exp_dir = experiment.split("/", 1)[0]
         if experiment:
             title = _exp_label(experiment)
-            short = _experiment_description(problem, suite, exp_dir)
+            short = _experiment_description(problem, suite, experiment)
             anchor = views.iv.results_anchor(suite, experiment)
         else:
             title = f"{slabel} overview"
             short = ""
             anchor = f"suite-{suite}"
-        plot_desc = _plot_description(problem, suite, exp_dir)
+        plot_desc = _plot_description(problem, suite, experiment)
         search = _plain(
             f"{title} {setup_label} {plabel} {pid} {slabel} {short}"
         ).lower()

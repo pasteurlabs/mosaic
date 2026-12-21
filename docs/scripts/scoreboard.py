@@ -18,7 +18,7 @@ report:
   reason such as an instability or an upstream bug are "blocked".
 * **Cost** — forward and VJP wall-clock time, and its multiple of the
   fastest solver *on the same device class* (GPU or CPU, from each solver's
-  config), at one problem size per device class (see :func:`comparison_n`).
+  config), at one size or step count per device class (see :func:`comparison_n`).
   Next to it, the peak memory of the VJP pass (the forward pass for
   forward-only solvers).
 * **Effort** and **deviations** — from each solver's intervention record.
@@ -66,9 +66,16 @@ SUITE_LABELS = {
     "optimization": "Optimization",
 }
 
-PROBLEM_ORDER = ["thermal-mesh", "structural-mesh", "ns-grid", "ns-3d-grid"]
+PROBLEM_ORDER = [
+    "thermal-mesh",
+    "thermal-transient",
+    "structural-mesh",
+    "ns-grid",
+    "ns-3d-grid",
+]
 PROBLEM_IDS = {
     "thermal-mesh": "H",
+    "thermal-transient": "H",
     "structural-mesh": "S",
     "ns-grid": "F2",
     "ns-3d-grid": "F3",
@@ -101,6 +108,18 @@ SETUPS = [
                 "gradient/source_width_sweep",
             ],
             "optimization": ["optimization/conductivity_recovery_bfgs"],
+        },
+    },
+    {
+        "key": "heat-transient",
+        "short": "cooling slab",
+        "problem": "thermal-transient",
+        "label": "Heat transfer",
+        "task": "",
+        "gates": {
+            "forward": ["forward/agreement", "forward/baseline"],
+            "gradient": ["gradient/fd_check", "gradient/analytic_check"],
+            "optimization": [],
         },
     },
     {
@@ -204,9 +223,6 @@ STATE_GLYPHS = {
     "na": "—",
     "notrun": "·",
 }
-
-# Cost passes: (column label, experiment dir under cost/).
-COST_PASSES = [("Forward cost", "spatial_cost"), ("VJP cost", "vjp_cost/by_N")]
 
 _PERMANENT = {"categorical"}
 # Exclusions whose recorded reason is a finding about the solver on this setup
@@ -336,6 +352,18 @@ def _check(cells: list[tuple[str, dict]]) -> dict:
 # ── Cost ─────────────────────────────────────────────────────────────────────
 
 
+def cost_passes(setup: str) -> dict[str, str]:
+    """Forward and VJP sweeps over the same axis, in column order."""
+    # Transient heat varies only the step count for the forward pass.
+    if setup == "heat-transient":
+        return {"Forward cost": "temporal_cost", "VJP cost": "vjp_cost/by_steps"}
+    return {"Forward cost": "spatial_cost", "VJP cost": "vjp_cost/by_N"}
+
+
+def cost_point(setup: str, n: float) -> str:
+    return f"{int(n)} steps" if setup == "heat-transient" else f"N={int(n)}"
+
+
 def cost_result(results_dir: Path, problem: str, exp: str) -> dict:
     path = results_dir / problem / "cost" / exp / "result.json"
     if not path.exists():
@@ -414,8 +442,7 @@ def _cpu_name(record: dict) -> str:
 def comparison_n(
     passes: list[dict[str, dict[float, dict]]], group: list[str]
 ) -> float | None:
-    """The one problem size N at which ``group``'s times are compared, in
-    every pass.
+    """The common size N or step count at which to compare ``group``'s times.
 
     N is the largest size that every solver of the group completed in each of
     its passes, leaving out solvers that completed fewer than half the sizes
@@ -659,7 +686,7 @@ def compute(results_dir: Path, solver_meta: dict[str, dict[str, dict]]) -> dict 
         cost_n: dict[bool, float | None] = {}
         if has_cost:
             times: dict[str, dict[str, dict[float, dict]]] = {}
-            for label, exp in COST_PASSES:
+            for label, exp in cost_passes(setup["key"]).items():
                 data = cost_result(results_dir, problem, exp)
                 for n, record in hardware(data).items():
                     if gpu.get(n):
@@ -916,21 +943,21 @@ def _seconds(t: float) -> str:
     return f"{t * 1000:.3g} ms" if t < 1 else f"{t:.3g} s"
 
 
-def _cost_td(v: dict | None) -> str:
+def _cost_td(v: dict | None, key: str) -> str:
     if not v:
         return '<td class="ck-cost ck-cost-na">—</td>'
     r = v["ratio"]
     if r is None:
+        reach = cost_point(key, v["reach"])
         return (
-            f'<td class="ck-cost ck-cost-na" title="Left out: completed sizes only up '
-            f'to N={int(v["reach"])}">—<span class="ck-part">stops at N='
-            f"{int(v['reach'])}</span></td>"
+            f'<td class="ck-cost ck-cost-na" title="Left out: completed the sweep only up '
+            f'to {reach}">—<span class="ck-part">stops at {reach}</span></td>'
         )
     rel = _ratio_text(r)
     tip = f"{v['seconds']:.3g} s"
     if math.isfinite(v["std"]) and v["n_trials"]:
         tip += f" ± {v['std']:.2g} s over {v['n_trials']} trials"
-    tip += f" at N={int(v['n'])}"
+    tip += f" at {cost_point(key, v['n'])}"
     if math.isfinite(v["first"]):
         tip += f"\nFirst call {v['first']:.3g} s"
     if v["within_noise"]:
@@ -943,12 +970,12 @@ def _cost_td(v: dict | None) -> str:
     )
 
 
-def _memory_td(v: dict | None, gpu: bool) -> str:
+def _memory_td(v: dict | None, gpu: bool, key: str) -> str:
     mib = (v or {}).get("vram" if gpu else "ram")
     if not _finite(mib):
         return '<td class="ck-cost ck-cost-na">—</td>'
     txt = f"{mib / 1024:.3g} GiB" if mib >= 1024 else f"{mib:.3g} MiB"
-    tip = f"{'Device' if gpu else 'Container'} memory at N={int(v['n'])}"
+    tip = f"{'Device' if gpu else 'Container'} memory at {cost_point(key, v['n'])}"
     return f'<td class="ck-cost" data-sort="{mib}" title="{_esc(tip)}">{txt}</td>'
 
 
@@ -976,7 +1003,8 @@ _MEMORY_PASSES = ("VJP cost", "Forward cost")
 def render_setup(setup: dict, *, link: str = "", heading: bool = True) -> str:
     """One setup: check table grouped by device class, plus the notes."""
     suites = setup["suites"]
-    cost_cols = [c for c, _ in COST_PASSES] if setup["has_cost"] else []
+    key = setup["key"]
+    cost_cols = list(cost_passes(key)) if setup["has_cost"] else []
     record_cols = [views.EFFORT_LABEL] if setup["has_effort"] else []
     deviations = f"deviations-{setup['key']}"
     plateaus = [r["plateau"] for r in setup["rows"] if r["plateau"]]
@@ -1031,7 +1059,8 @@ def render_setup(setup: dict, *, link: str = "", heading: bool = True) -> str:
         parts = []
         if cost_cols:
             parts.append(
-                "Forward and VJP" + (f" at N={int(n)}" if n is not None else "")
+                "Forward and VJP"
+                + (f" at {cost_point(key, n)}" if n is not None else "")
             )
         if cost_cols or best is not None or cheapest is not None:
             parts.append(f"multiples of the fastest {'GPU' if gpu else 'CPU'} solver")
@@ -1067,14 +1096,14 @@ def render_setup(setup: dict, *, link: str = "", heading: bool = True) -> str:
             trs.append(
                 f'<tr><th scope="row" class="ck-solver"><a href="{href}">{_esc(r["name"])}</a>{tag}</th>'
                 + "".join(_check_td(r["checks"][s]) for s in suites)
-                + "".join(_cost_td(r["cost"].get(c)) for c in cost_cols)
+                + "".join(_cost_td(r["cost"].get(c), key) for c in cost_cols)
                 + (
                     _accuracy_cost_td(r["accuracy_cost"], target, cheapest)
                     if accuracy_col
                     else ""
                 )
                 + (_plateau_td(r["plateau"], timed, best) if plateau_col else "")
-                + (_memory_td(memory, gpu) if cost_cols else "")
+                + (_memory_td(memory, gpu, key) if cost_cols else "")
                 + (_effort_td(r["effort"]) if record_cols else "")
                 + "</tr>"
             )

@@ -141,6 +141,23 @@ Invert for the conductivity field of a slab from its temperature, with one condu
 :::
 :::
 :::
+
+::: {.domain-card}
+::: {.domain-thumb}
+![](figures/setup_heat_transient.svg){.nolightbox fig-alt="The temperature profile of a cooling slab keeps its shape as its amplitude falls. The gradient is computed backwards through the time steps with a full tape or with checkpointing."}
+:::
+::: {.domain-card-body}
+[[H]{.domain-id .d-H} [Transient conduction in a slab](results/heat-transient.qmd)]{.domain-card-title}
+
+A slab cools at a known rate. Check the forward result and the gradient with respect to material density against exact solutions, and compare the time and memory needed with a full tape and with checkpointing.
+
+[Problem `thermal-transient`, suites forward, gradient, cost]{.domain-meta}
+
+::: {.backend-chips}
+[FEniCS](solvers.qmd#thermal-mesh-fenics-heat) [Firedrake](solvers.qmd#thermal-mesh-firedrake-heat) [torch-fem](solvers.qmd#thermal-mesh-torch-fem-thermal)
+:::
+:::
+:::
 :::
 
 ## Terminology {#terminology}
@@ -151,10 +168,10 @@ Domain
 : A family of solvers that share one canonical schema and one directory under `mosaic/tesseracts/`. There are three: `navier-stokes-grid`, `structural-mesh` and `thermal-mesh`.
 
 Problem
-: The benchmark package selected with `mosaic run -p`, which registers experiments and their settings. There are four: `ns-grid`, `ns-3d-grid`, `structural-mesh` and `thermal-mesh`. Both Navier–Stokes problems use the `navier-stokes-grid` domain. You only need this term to run the benchmark or contribute to it.
+: The benchmark package selected with `mosaic run -p`, which registers experiments and their settings. There are five: `ns-grid`, `ns-3d-grid`, `structural-mesh`, `thermal-mesh` and `thermal-transient`. Both Navier–Stokes problems use the `navier-stokes-grid` domain, and both heat problems use the `thermal-mesh` domain. You only need this term to run the benchmark or contribute to it.
 
 Setup
-: A problem statement that results are reported for, such as channel flow past a cylinder. There are six, shown [above](#setups). A problem can have several setups, and every experiment belongs to exactly one. Checks, effort and deviations are reported per setup.
+: A problem statement that results are reported for, such as channel flow past a cylinder. There are seven, shown [above](#setups). A problem can have several setups, and every experiment belongs to exactly one. Checks, effort and deviations are reported per setup.
 
 Solver
 : One Tesseract under a domain directory, wrapping one library. A solver can serve several problems and setups. The `navier-stokes-grid` solvers serve both Navier–Stokes problems.
@@ -170,7 +187,7 @@ Each solver is wrapped in a Docker container by [tesseract-core](https://github.
 
 Experiments are grouped into suites, which you select with `mosaic run --suites`. The settings of every experiment (grid sizes, sweep ranges, finite-difference steps, iteration caps and pass criteria) live next to it in the problem configurations under [`mosaic/benchmarks/problems/`](https://github.com/pasteurlabs/mosaic/tree/main/mosaic/benchmarks/problems), and each [results page](results/index.qmd) describes the experiments of its setup.
 
-**Forward accuracy (`forward`).** Resolution sweeps against a reference: an analytic solution where one exists (the 2D Taylor–Green vortex, the laminar Kolmogorov shear flow), the Schäfer–Turek literature value for the cylinder, converged high-resolution spectral runs for the 3D Taylor–Green vortex and the turbulent Kolmogorov flow, and for the mesh setups the trimmed mean of all solvers, stored as a precomputed reference. Where it applies, the suite also checks physical laws such as a divergence-free velocity field.
+**Forward accuracy (`forward`).** Resolution sweeps use analytic solutions for the 2D Taylor–Green vortex, laminar Kolmogorov shear flow and transient heat conduction. The cylinder uses the Schäfer–Turek literature value, and the 3D Taylor–Green vortex and turbulent Kolmogorov flow use converged high-resolution spectral runs. The cantilever and steady heat conduction use the precomputed trimmed mean of all solvers. Where it applies, the suite also checks physical laws such as a divergence-free velocity field.
 
 **Gradient accuracy (`gradient`).** Central finite differences through the Tesseract interface are the solver-agnostic ground truth. Along random directions $v_k$, the harness compares the VJP's directional derivatives $d^\text{ad}_k = \langle g, v_k \rangle$ of a scalar loss with finite-difference estimates $d^\text{fd}_k$, at the step size $\varepsilon$ that fits best, and reports:
 

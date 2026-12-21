@@ -42,6 +42,7 @@ from mosaic.benchmarks.core.runner import get_last_apply_error, safe_apply
 from mosaic.benchmarks.core.utils import (
     active_solvers,
     convergence_order,
+    end_time,
     trimmed_mean,
 )
 
@@ -93,7 +94,7 @@ def _analytic_reference(
     inputs_ref = make_inputs(
         solver_name_for_inputs, ic_ref, domain_extent=domain_extent, **curr_phys
     )
-    t_end = float(np.asarray(inputs_ref["dt"])[0]) * int(inputs_ref["steps"])
+    t_end = end_time(inputs_ref)
     L = float(inputs_ref.get("domain_extent", 2 * np.pi))
     extra = {
         k: curr_phys[k]

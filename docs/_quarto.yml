@@ -65,6 +65,8 @@ website:
             file: results/structural.qmd
           - text: "<span class='domain-id d-H'>H</span>Steady conduction in a slab"
             file: results/heat.qmd
+          - text: "<span class='domain-id d-H'>H</span>Transient conduction in a slab"
+            file: results/heat-transient.qmd
     right:
       - text: Paper
         href: paper/index.html
