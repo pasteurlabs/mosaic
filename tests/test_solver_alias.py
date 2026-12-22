@@ -26,6 +26,7 @@ class TestResolveSolverAlias:
     def test_prefer_breaks_label_tie_toward_thermal(self):
         for label, expected in [
             ("FEniCS", "fenics_heat"),
+            ("FEniCSx", "dolfinx_heat"),
             ("Firedrake", "firedrake_heat"),
             ("deal.II", "dealii_heat"),
         ]:
@@ -36,6 +37,7 @@ class TestResolveSolverAlias:
     def test_prefer_breaks_label_tie_toward_structural(self):
         for label, expected in [
             ("FEniCS", "fenics_structural"),
+            ("FEniCSx", "dolfinx_structural"),
             ("Firedrake", "firedrake_structural"),
             ("deal.II", "dealii_structural"),
         ]:

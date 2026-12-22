@@ -31,10 +31,12 @@ SOLVER_STYLES: dict[str, tuple] = {
     "topopt_jl": ("TopOpt.jl", "#009988", "--", "s"),
     "dealii_structural": ("deal.II", "#DDCC77", "-.", "^"),
     "fenics_structural": ("FEniCS", "#CC3311", ":", "D"),
+    "dolfinx_structural": ("FEniCSx", "#33BBEE", "--", "s"),
     "firedrake_structural": ("Firedrake", "#EE7733", (0, (3, 1)), "v"),
     # ── FEM / Thermal ───────────────────────────────────────────────────────
     "dealii_heat": ("deal.II", "#DDCC77", "-.", "^"),
     "fenics_heat": ("FEniCS", "#CC3311", ":", "D"),
+    "dolfinx_heat": ("FEniCSx", "#33BBEE", "--", "s"),
     "firedrake_heat": ("Firedrake", "#EE7733", (0, (3, 1)), "v"),
     "torch_fem_thermal": ("TorchFEM", "#009988", (0, (5, 1, 1, 1)), "<"),
 }
@@ -59,9 +61,11 @@ FEM_ORDER: list[str] = [
     "topopt_jl",
     "dealii_structural",
     "fenics_structural",
+    "dolfinx_structural",
     "firedrake_structural",
     "dealii_heat",
     "fenics_heat",
+    "dolfinx_heat",
     "firedrake_heat",
     "torch_fem_thermal",
 ]
@@ -72,6 +76,7 @@ STRUCTURAL_ORDER: list[str] = [
     "topopt_jl",
     "dealii_structural",
     "fenics_structural",
+    "dolfinx_structural",
     "firedrake_structural",
 ]
 
@@ -80,6 +85,7 @@ THERMAL_ORDER: list[str] = [
     "firedrake_heat",
     "jax_fem",
     "fenics_heat",
+    "dolfinx_heat",
     "dealii_heat",
     "torch_fem_thermal",
 ]

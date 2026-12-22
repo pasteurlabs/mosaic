@@ -1,0 +1,99 @@
+name: "FEniCSx"
+backend: fenics
+family: fem
+scheme: "FEM Q1 heat conduction (SIMP, dolfinx-adjoint)"
+discretization: FE
+numerics: "CG+AMG (GAMG)"
+ad_strategy: adjoint
+differentiable: true
+gradient_method: >
+  The dolfinx-adjoint tape records one forward solve and both scalar UFL
+  forms. Each nonzero VJP replays that solve at the requested density and
+  source, then solves one adjoint system per nonzero output cotangent for
+  both controls together. Calls that change only density and source reuse
+  the tape and its forward and adjoint PETSc solvers.
+uses_gpu: false
+internal_dtype: float64
+doc_url: "https://fenicsproject.org/"
+abstraction: framework
+interventions:
+  - id: cg-gamg-solver
+    title: Solves the forward and adjoint systems with CG and GAMG
+    level: L0
+    necessity: choice
+    what: >
+      Sets conjugate gradients with PETSc GAMG and SOR smoothing through
+      the forward and adjoint PETSc options. Both solves use a relative
+      tolerance of 1e-10 to resolve changes below float32 precision.
+    why:
+      heat:
+        consequences: []
+        symptom: >
+          The default solver settings leave the preconditioner and
+          stopping tolerance to PETSc. The effect on heat runs is unmeasured.
+        notes: >
+          The solver and smoother follow dolfinx-structural. Scalar heat
+          conduction needs no rigid-body modes or private adjoint hook.
+          The tolerance was chosen without a timing sweep.
+        evidence: >
+          mosaic/tesseracts/structural-mesh/dolfinx-structural/mosaic.yaml,
+          cg-gamg-solver. Its measurements are for elasticity only.
+    provenance: contributor
+  - id: mpi-processes
+    title: Distributes larger heat solves over MPI processes
+    level: L0
+    necessity: choice
+    what: >
+      Uses one process per 10,000 temperature nodes up to the CPU budget.
+      Meshes below 20,000 nodes run in the server process.
+    why:
+      heat:
+        consequences: []
+        symptom: >
+          A single process handles the full mesh even when more cores
+          are available. The speedup for this solver is unmeasured.
+        evidence: >
+          The mpi-processes records in dolfinx-structural and fenics-heat
+          use the same threshold. It was not tuned for dolfinx-heat.
+    provenance: contributor
+  - id: affine-hex-quadrature
+    title: Uses exact degree-two quadrature on affine hexahedra
+    level: L0
+    necessity: choice
+    what: >
+      Uses two Gauss points per direction for volume loads and stiffness
+      on parallelepipeds. Other cells keep UFL's degree estimate.
+    why:
+      heat:
+        consequences: []
+        symptom: >
+          UFL estimates the degree for a general trilinear map and
+          evaluates the slab integrals at more points than necessary.
+        evidence: >
+          With constant Jacobian and DG0 coefficients the Q1 gradient
+          product has degree at most two per reference direction. See
+          affine-hex-quadrature in dolfinx-structural.
+    provenance: contributor
+  - id: vertex-quadrature
+    title: Evaluates the nodal misfit by vertex quadrature
+    level: L0
+    necessity: required
+    what: >
+      Uses degree-one vertex quadrature for the masked squared residual
+      and divides by the lumped nodal mass assembled with that rule.
+      dolfinx-adjoint differentiates the UFL form directly, without a
+      custom pyadjoint block or a hand-written adjoint seed.
+    why:
+      heat:
+        consequences: [inaccurate-forward, incorrect-gradient]
+        symptom: >
+          Ordinary volume integration weights the residual by element
+          volume. The benchmark counts each supplied node once, including
+          boundary nodes, so the value and gradient would both change.
+        notes: >
+          A separate HEX8 test with DOLFINx 0.11 and dolfinx-adjoint 0.4.1
+          matched the explicit sum to 2e-15 and central differences to
+          5e-10, with Taylor rate 2.0.
+        evidence: "https://github.com/pasteurlabs/mosaic/issues/100"
+    provenance: contributor
+deviations: []

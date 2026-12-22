@@ -1,0 +1,12 @@
+name: dolfinx_heat_thermal_mesh
+version: "0.1.0"
+description: >
+  DOLFINx (FEniCSx) Q1 finite elements for steady heat conduction with SIMP conductivity.
+  dolfinx-adjoint differentiates thermal compliance and nodal temperature misfit
+  with respect to the density and volumetric heat source.
+build_config:
+  base_image: "condaforge/miniforge3:26.1.1-3"
+  requirements:
+    provider: conda
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]

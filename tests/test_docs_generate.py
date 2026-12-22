@@ -83,6 +83,7 @@ def test_solver_sections_list_the_setups_each_solver_runs():
     assert "ns-2d-periodic" in solvers["pict_navier_stokes_grid"]["setups_run"]
     assert "heat-transient" in solvers["firedrake_heat_thermal_mesh"]["setups_run"]
     assert "heat-transient" not in solvers["jax_fem_thermal_mesh"]["setups_run"]
+    assert solvers["dolfinx_heat_thermal_mesh"]["setups_run"] == ("heat",)
 
 
 def test_solver_cards_list_exclusions():
