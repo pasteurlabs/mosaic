@@ -61,13 +61,14 @@ def _cantilever_bcs(
     n_mask = np.zeros(n_nodes, dtype=np.int32)
 
     # Solvers that apply Neumann BCs via surface integration in the weak form
-    # (FEniCS, Firedrake, FEniCSx, JAX-FEM, deal.II, torch-fem) need traction
+    # (FEniCS, Firedrake, FEniCSx, JAX-FEM, feax, deal.II, torch-fem) need traction
     # [force/area].
     # Node-force solvers (TopOpt.jl) get the nodal forces that integration
     # produces on the uniform hex mesh.
     # Solver discovery does not infer this; new solvers must be listed here.
     _traction_solvers = {
         "jax_fem",
+        "feax",
         "fenics_structural",
         "dolfinx_structural",
         "firedrake_structural",

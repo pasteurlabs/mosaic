@@ -1,0 +1,3 @@
+jax[cuda13]==0.11.0
+feax[cuda13]==0.10.0
+../../../mosaic_shared

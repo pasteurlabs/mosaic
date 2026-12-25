@@ -32,6 +32,7 @@ SOLVER_STYLES: dict[str, dict[str, Any]] = {
     "exponax": {"color": "#33AA99", "linestyle": "-", "marker": "o"},
     # ── Structural mechanics ─────────────────────────────────────────────
     "jax_fem": {"color": "#4477AA", "linestyle": "-.", "marker": "o"},
+    "feax": {"color": "#66CCEE", "linestyle": "-", "marker": "D"},
     "topopt_jl": {"color": "#228833", "linestyle": ":", "marker": "s"},
     "dealii_structural": {"color": "#CCBB44", "linestyle": "-", "marker": "X"},
     "fenics_structural": {"color": "#AA3377", "linestyle": "--", "marker": "v"},

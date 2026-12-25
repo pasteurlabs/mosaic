@@ -1,0 +1,39 @@
+name: feax_structural_mesh
+version: "0.1.0"
+description: >
+  feax HEX8 linear-elasticity solver with SIMP stiffness E(ρ) = E_min + (E_max −
+  E_min)·ρ^penal, solved with a sparse direct factorization. Gradient ∂C/∂ρ via feax's
+  implicit-function-theorem adjoint (custom VJP around the linear solve), compiled with
+  jax.jit together with the forward solve.
+# The image build below has not been run yet: the solver has only been
+# exercised without a container (Tesseract.from_tesseract_api).
+build_config:
+  base_image: "nvidia/cuda:13.0.1-runtime-ubuntu24.04"
+  package_data: []
+  custom_build_steps:
+    # spineax (cuDSS wrapper) declares jax[cuda13] as a dependency; --no-deps
+    # keeps the pinned JAX of tesseract_requirements.txt.
+    - "RUN /python-env/bin/pip install --no-deps lineax spineax"
+env:
+  XLA_PYTHON_CLIENT_PREALLOCATE: "false"
+  XLA_PYTHON_CLIENT_MEM_FRACTION: "0.95"
+
+metadata:
+  mosaic:
+    name: "feax"
+    backend: jax
+    family: fem
+    scheme: "FEM HEX8 linear elasticity (SIMP, adjoint AD)"
+    discretization: FE
+    numerics: "sparse direct (cuDSS on GPU, spsolve on CPU)"
+    ad_strategy: hybrid
+    differentiable: true
+    uses_gpu: true
+    internal_dtype: float64
+    doc_url: "https://naruki-ichihara.github.io/feax/"
+    # What it took to run feax here, beyond expressing the setup as a feax
+    # Problem and calling create_solver. Format:
+    # mosaic/benchmarks/core/interventions.py.
+    abstraction: framework
+    interventions: []
+    deviations: []
