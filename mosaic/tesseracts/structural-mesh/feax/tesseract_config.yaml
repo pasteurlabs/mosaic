@@ -7,13 +7,45 @@ description: >
   jax.jit together with the forward solve.
 # The image build below has not been run yet: the solver has only been
 # exercised without a container (Tesseract.from_tesseract_api).
+#
+# The image follows feax's own Dockerfile. The NVCR JAX image ships JAX built
+# against its CUDA plugins, and a PyPI jax / jaxlib installed over it breaks
+# the plugin ABI, so the base JAX is inherited and pinned (PIP_CONSTRAINT) and
+# the packages that declare a JAX dependency are installed with --no-deps.
 build_config:
-  base_image: "nvidia/cuda:13.0.1-runtime-ubuntu24.04"
+  base_image: "nvcr.io/nvidia/jax:26.08-py3"
+  inherit_base_image_packages: true
   package_data: []
   custom_build_steps:
-    # spineax (cuDSS wrapper) declares jax[cuda13] as a dependency; --no-deps
-    # keeps the pinned JAX of tesseract_requirements.txt.
-    - "RUN /python-env/bin/pip install --no-deps lineax spineax"
+    - >-
+      RUN python3 -c "import importlib.metadata as m;
+      print('\n'.join(f'{p}=={m.version(p)}' for p in ('jax', 'jaxlib')))"
+      > /etc/pip-constraints-jax.txt && cat /etc/pip-constraints-jax.txt
+    - "ENV PIP_CONSTRAINT=/etc/pip-constraints-jax.txt"
+    # feax 0.10.0 and its dependencies. asdex requires jax>=0.11.0, which the
+    # base image's pre-release build does not satisfy under PEP 440.
+    - >-
+      RUN /python-env/bin/pip install numpy pandas scipy matplotlib fenics-basix
+      equinox optax scikit-image pyvista tetgen "numba>=0.63.0" &&
+      /python-env/bin/pip install --no-deps asdex feax==0.10.0
+    # cuDSS direct solver: spineax (cuDSS 1.x fork) built from source against
+    # the image's jaxlib, with cuDSS / cuSPARSE from the pip wheels.
+    - >-
+      RUN /python-env/bin/pip install "nvidia-cudss-cu13>=1.0.0,<2"
+      nvidia-cusparse nvidia-cublas nvidia-cuda-cccl nvidia-cuda-runtime
+      nvidia-cudnn-cu13 nvidia-cuda-nvcc &&
+      /python-env/bin/pip install --no-deps lineax &&
+      /python-env/bin/pip install --no-build-isolation "scikit-build-core>=0.5"
+      nanobind ninja cmake &&
+      /python-env/bin/pip install --no-build-isolation --no-deps
+      "git+https://github.com/Naruki-Ichihara/spineax.git"
+    # Fail the build if the base JAX was replaced or the solver stack is broken.
+    - >-
+      RUN /python-env/bin/python -c "import importlib.metadata as m;
+      pins = dict(l.strip().split('==') for l in open('/etc/pip-constraints-jax.txt'));
+      bad = {p: m.version(p) for p, v in pins.items() if m.version(p) != v};
+      assert not bad, f'base JAX replaced: {bad}';
+      import feax, asdex, spineax"
 env:
   XLA_PYTHON_CLIENT_PREALLOCATE: "false"
   XLA_PYTHON_CLIENT_MEM_FRACTION: "0.95"
