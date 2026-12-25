@@ -13,19 +13,20 @@ description: >
 build_config:
   base_image: "nvcr.io/nvidia/jax:26.08-py3"
   inherit_base_image_packages: true
-  package_data: []
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
   custom_build_steps:
     - >-
       RUN python3 -c "import importlib.metadata as m;
       print('\n'.join(f'{p}=={m.version(p)}' for p in ('jax', 'jaxlib')))"
       > /etc/pip-constraints-jax.txt && cat /etc/pip-constraints-jax.txt
     - "ENV PIP_CONSTRAINT=/etc/pip-constraints-jax.txt"
-    # feax 0.10.0 and its dependencies. asdex requires jax>=0.11.0, which the
+    # feax 1.1.0 and its dependencies. asdex requires jax>=0.11.0, which the
     # base image's pre-release build does not satisfy under PEP 440.
     - >-
       RUN /python-env/bin/pip install numpy pandas scipy matplotlib fenics-basix
       equinox optax scikit-image pyvista tetgen "numba>=0.63.0" &&
-      /python-env/bin/pip install --no-deps asdex feax==0.10.0
+      /python-env/bin/pip install --no-deps asdex feax==1.1.0
     # cuDSS direct solver: spineax (cuDSS 1.x fork) built from source against
     # the image's jaxlib, with cuDSS / cuSPARSE from the pip wheels.
     - >-
@@ -47,23 +48,3 @@ build_config:
 env:
   XLA_PYTHON_CLIENT_PREALLOCATE: "false"
   XLA_PYTHON_CLIENT_MEM_FRACTION: "0.95"
-
-metadata:
-  mosaic:
-    name: "feax"
-    backend: jax
-    family: fem
-    scheme: "FEM HEX8 steady heat conduction (SIMP, adjoint AD)"
-    discretization: FE
-    numerics: "sparse direct (cuDSS on GPU, spsolve on CPU)"
-    ad_strategy: hybrid
-    differentiable: true
-    uses_gpu: true
-    internal_dtype: float64
-    doc_url: "https://naruki-ichihara.github.io/feax/"
-    # What it took to run feax here, beyond expressing the setup as a feax
-    # Problem and calling create_solver. Format:
-    # mosaic/benchmarks/core/interventions.py.
-    abstraction: framework
-    interventions: []
-    deviations: []

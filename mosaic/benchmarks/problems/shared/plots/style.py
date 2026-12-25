@@ -28,6 +28,7 @@ SOLVER_STYLES: dict[str, tuple] = {
     "openfoam": ("OpenFOAM", "#DDCC77", "--", "h"),
     # ── FEM / Structural ────────────────────────────────────────────────────
     "jax_fem": ("JAX-FEM", "#0077BB", "-", "o"),
+    "feax": ("feax", "#66CCEE", "-", "D"),
     "topopt_jl": ("TopOpt.jl", "#009988", "--", "s"),
     "dealii_structural": ("deal.II", "#DDCC77", "-.", "^"),
     "fenics_structural": ("FEniCS", "#CC3311", ":", "D"),
@@ -58,6 +59,7 @@ NS_ORDER: list[str] = [
 
 FEM_ORDER: list[str] = [
     "jax_fem",
+    "feax",
     "topopt_jl",
     "dealii_structural",
     "fenics_structural",
@@ -73,6 +75,7 @@ FEM_ORDER: list[str] = [
 
 STRUCTURAL_ORDER: list[str] = [
     "jax_fem",
+    "feax",
     "topopt_jl",
     "dealii_structural",
     "fenics_structural",
@@ -84,6 +87,7 @@ STRUCTURAL_ORDER: list[str] = [
 THERMAL_ORDER: list[str] = [
     "firedrake_heat",
     "jax_fem",
+    "feax",
     "fenics_heat",
     "dolfinx_heat",
     "dealii_heat",

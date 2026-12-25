@@ -141,9 +141,7 @@ def setup(
         vec=3,
         dim=3,
         ele_type="HEX8",
-        location_fns=[
-            _group_location_fn(n_mask, g + 1) for g in range(len(tractions))
-        ],
+        location_fns=[_group_location_fn(n_mask, g + 1) for g in range(len(tractions))],
         additional_info=(tractions,),
     )
 

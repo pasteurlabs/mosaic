@@ -16,7 +16,9 @@ from mosaic_shared.problems.thermal_mesh import (
 from mosaic_shared.problems.thermal_mesh import (
     OutputSchema as _CanonicalOutputSchema,
 )
+from mosaic_shared.problems.thermal_mesh import check_steady
 from mosaic_shared.schema_types import make_differentiable
+from pydantic import model_validator
 from tesseract_core.runtime import ShapeDType
 
 K_MAX = 1.0
@@ -28,6 +30,11 @@ _OUTPUTS = ("thermal_compliance", "identification_error")
 
 class InputSchema(make_differentiable(_CanonicalInputSchema, ["rho", "source"])):
     """feax thermal solver input schema."""
+
+    @model_validator(mode="after")
+    def _check_steady(self) -> "InputSchema":
+        check_steady(self, "feax")
+        return self
 
 
 class OutputSchema(make_differentiable(_CanonicalOutputSchema, list(_OUTPUTS))):
@@ -285,7 +292,11 @@ def vector_jacobian_product(
         else jnp.zeros(())
         for name in _OUTPUTS
     )
-    grads = dict(zip(("rho", "source"), forward_vjp(rho, source, target, cotangents)))
+    grads = dict(
+        zip(
+            ("rho", "source"), forward_vjp(rho, source, target, cotangents), strict=True
+        )
+    )
 
     out = {}
     for name in vjp_inputs:

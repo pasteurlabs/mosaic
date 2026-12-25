@@ -1,0 +1,22 @@
+name: "feax"
+backend: jax
+family: fem
+scheme: "FEM HEX8 steady heat conduction (SIMP, adjoint AD)"
+discretization: FE
+numerics: "sparse direct (cuDSS on GPU, spsolve on CPU)"
+ad_strategy: hybrid
+gradient_method: >
+  jax.vjp through feax's linear solve, with respect to both the density and the
+  source. Each VJP re-runs the forward solve, then feax's custom VJP solves the
+  adjoint system with the same sparse direct solver (cuDSS on GPU, spsolve on CPU).
+  The forward and the VJP are each compiled once with jax.jit.
+differentiable: true
+uses_gpu: true
+internal_dtype: float64
+doc_url: "https://naruki-ichihara.github.io/feax/"
+# What it took to run feax here, beyond expressing the setup as a feax
+# Problem and calling create_solver. Format:
+# mosaic/benchmarks/core/interventions.py.
+abstraction: framework
+interventions: []
+deviations: []
