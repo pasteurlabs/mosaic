@@ -1,0 +1,2 @@
+# feax and its solver stack are installed by custom_build_steps in
+# tesseract_config.yaml, on top of the NVCR JAX base image.
