@@ -5,9 +5,6 @@ description: >
   E_min)·ρ^penal, solved with a sparse direct factorization. Gradient ∂C/∂ρ via feax's
   implicit-function-theorem adjoint (custom VJP around the linear solve), compiled with
   jax.jit together with the forward solve.
-# The image build below has not been run yet: the solver has only been
-# exercised without a container (Tesseract.from_tesseract_api).
-#
 # The image follows feax's own Dockerfile. The NVCR JAX image ships JAX built
 # against its CUDA plugins, and a PyPI jax / jaxlib installed over it breaks
 # the plugin ABI, so the base JAX is inherited and pinned (PIP_CONSTRAINT) and
