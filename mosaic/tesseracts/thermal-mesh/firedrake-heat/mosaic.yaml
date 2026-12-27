@@ -22,49 +22,33 @@ doc_url: "https://www.firedrakeproject.org/"
 # Format: mosaic/benchmarks/core/interventions.py.
 abstraction: framework
 interventions:
-  - id: nodal-misfit-seed
-    title: Seeds the nodal misfit gradient by hand
-    level: L2
-    necessity: unknown
+  - id: vertex-quadrature
+    title: Evaluates the nodal misfit by vertex quadrature
+    level: L0
+    necessity: required
     what: >
-      Seeds the identification-error gradient with a hand-built cofunction
-      at the nodes that have a target value, because the error is a nodal
-      sum rather than an integral.
+      Uses Firedrake's degree-one KMV rule, whose points are the mesh nodes,
+      for the squared temperature error and divides by the lumped nodal mass
+      assembled with the same rule. pyadjoint differentiates the UFL form
+      directly.
     why:
       heat:
-        consequences: [incorrect-gradient]
+        consequences: [inaccurate-forward, incorrect-gradient]
         symptom: >
-          An earlier integral approximation gave gradients that did not
-          match the reported value. It is not known whether the hand-built
-          seed is needed.
+          The default quadrature integrates the error over the volume, but
+          the benchmark counts each node with a target once. The value and
+          the gradient would both change.
         notes: >
-          The cofunction is dI/dT = 2 (T - T_target) and seeds the
-          derivative of the temperature functional. The approximation was
-          an L2 integral rescaled by the node count. gradient/source_fd_check
-          went from 4.58e-02 to 3.52e-05 with the nodal seed, and the rho
-          gradient was 9% off central differences, with a
-          conductivity_recovery_bfgs final/initial ratio of 0.00313 against
-          0.00020. Whether a vertex quadrature rule would let the nodal sum
-          be written in UFL, which Firedrake's custom quadrature may allow,
-          was not checked.
-        evidence: "#162; #167, summary; #184; current form from #229."
+          An earlier version differentiated an L2 integral rescaled by the
+          node count while reporting the nodal sum. The rho gradient was 9%
+          off central differences, and gradient/source_fd_check went from
+          4.58e-02 to 3.52e-05 once the gradient matched the nodal sum.
+        evidence: "#162; #167, summary; #184."
       heat-transient:
-        consequences: []
+        consequences: [inaccurate-forward, incorrect-gradient]
         symptom: >
-          Firedrake can express the final nodal misfit in UFL using lumped
-          quadrature. The default quadrature gives a different objective.
-        notes: >
-          _transient_heat combines the misfit and compliance cotangents in
-          one seed at the final temperature for a single adjoint sweep.
-          On the steady 16x8x1 Q1 hex slab, the UFL form
-          (T - T_target)**2 / m_lumped * dx(degree=1, scheme="lump"), with
-          m_lumped assembled using the same rule, matched the nodal sum to
-          1.4e-16 relative. Its gradient matched central differences to
-          1.1e-10. These checks did not cover a transient rollout with
-          or without checkpointing.
-        evidence: >
-          PR #410, 2026-12-15 comment (Firedrake 2026.4.0, steady solve
-          and functional check). See _transient_heat in tesseract_api.py.
+          Same as heat, for the error of the final temperature.
+        evidence: "#410; #438."
     provenance: contributor
   - id: mpi-processes
     title: Runs larger meshes on several MPI processes
