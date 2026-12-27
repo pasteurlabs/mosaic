@@ -247,15 +247,14 @@ def _node_reorder_map(pts: np.ndarray, fd_mesh: Any) -> np.ndarray:
 
 
 # `_SETUP_CACHE` holds the replayable reduced functionals for the most recent
-# (mesh, BC, material), i.e. every input except rho and source. Recording them
+# (mesh, BC, material, target), i.e. every input except rho and source. Recording them
 # pays for the gmsh mesh round-trip, function spaces, forms and one annotated
 # solve. Later calls replay them at a new (rho, source), which also reuses
 # pyadjoint's forward and adjoint solvers and the MUMPS symbolic factorization.
 #
-# `Chat` maps (rho, source) to the thermal compliance and `That` to the
-# temperature field; seeding `That`'s derivative with dI/dT gives the
-# identification-error gradient. They share one tape, so one adjoint sweep
-# yields d/drho and d/dsource together.
+# `Chat` maps (rho, source) to the thermal compliance and `Ihat` to the
+# identification error. They share one tape, so a single replay evaluates
+# both outputs and each adjoint sweep yields d/drho and d/dsource together.
 #
 # The VJP replays the tape at its own inputs instead of reusing the forward
 # solution of a preceding `apply`. Every other solver's VJP endpoint also
@@ -282,9 +281,28 @@ def _setup_cache_key(*arrays: np.ndarray, params: tuple[float, ...]) -> str:
     """Hash everything the recorded tape depends on, i.e. all inputs but rho/source."""
     h = hashlib.sha256()
     for arr in arrays:
+        h.update(repr(arr.shape).encode())
         h.update(np.ascontiguousarray(arr).tobytes())
     h.update(np.array(params, dtype=np.float64).tobytes())
     return h.hexdigest()
+
+
+def _nodal_misfit_form(T: Function, fd_nodes: np.ndarray, target_temp: np.ndarray):
+    """Sum squared errors at Q1 vertices with a target, each counted once."""
+    V = T.function_space()
+    dx_lump = dx(domain=V.mesh(), degree=1, scheme="KMV")
+    with stop_annotating():
+        # Assemble across all incident cells, including those on other ranks.
+        # Firedrake exchanges the owned coefficients into halos on form assembly.
+        m_lumped = Function(V, name="lumped_mass")
+        m_lumped.dat.data[:] = assemble(TestFunction(V) * dx_lump).dat.data_ro
+        has_target = fd_nodes < len(target_temp)
+        mask = Function(V, name="has_target")
+        mask.dat.data[:] = has_target
+        T_tgt = Function(V, name="target_temperature")
+        T_tgt.dat.data[has_target] = target_temp[fd_nodes[has_target]]
+
+    return mask * (T - T_tgt) ** 2 / m_lumped * dx_lump
 
 
 def _build_reduced_functionals(
@@ -294,6 +312,7 @@ def _build_reduced_functionals(
     dirichlet_values_vals: np.ndarray,
     neumann_mask_vals: np.ndarray,
     neumann_values_vals: np.ndarray,
+    target_temp: np.ndarray,
     k_max: float,
     p_exp: float,
 ) -> dict[str, Any]:
@@ -312,10 +331,9 @@ def _build_reduced_functionals(
     the real values with ``Chat([rho, source])``.
 
     Returns:
-        Dict with the compliance and temperature reduced functionals ("Chat",
-        "That"), the DG0 control space ("dg0"), the CG1 temperature space
-        ("V") and the Firedrake → input cell and node permutations
-        ("fd_to_input_cells", "fd_to_input_nodes").
+        Dict with the compliance and identification-error reduced functionals
+        ("Chat", "Ihat"), the DG0 control space ("dg0") and the Firedrake →
+        input cell permutation ("fd_to_input_cells").
     """
     mesh, neumann_offset, active_neumann_tags = _build_firedrake_mesh(
         pts, cells, dirichlet_mask_vals, neumann_mask_vals
@@ -388,16 +406,15 @@ def _build_reduced_functionals(
         q_n = Constant(float(neumann_values_vals[k, 0]))
         J_form = J_form + q_n * T_sol * ds(tag)
     J = assemble(J_form)
+    I_err = assemble(_nodal_misfit_form(T_sol, fd_to_input_nodes, target_temp))
     pause_annotation()
 
     controls = [Control(rho_fn), Control(source_fn)]
     return {
         "Chat": ReducedFunctional(J, controls, tape=tape),
-        "That": ReducedFunctional(T_sol, controls, tape=tape),
+        "Ihat": ReducedFunctional(I_err, controls, tape=tape),
         "dg0": DG0,
-        "V": V,
         "fd_to_input_cells": fd_to_input_cells,
-        "fd_to_input_nodes": fd_to_input_nodes,
     }
 
 
@@ -410,19 +427,17 @@ def _replay_heat(
     dirichlet_values_vals: np.ndarray,
     neumann_mask_vals: np.ndarray,
     neumann_values_vals: np.ndarray,
+    target_temp: np.ndarray,
     k_max: float = 1.0,
     p_exp: float = 3.0,
-) -> tuple[float, np.ndarray, dict[str, Any]]:
+) -> tuple[float, float, dict[str, Any]]:
     """Evaluate the heat problem at (rho, source) on the cached tape.
 
-    Records the tape on first use for a given mesh, BC and material.
+    Records the tape on first use for a given mesh, BC, material and target.
 
     Returns:
-        Tuple (J_val, T_nodes, entry) where:
-            J_val:   Scalar thermal compliance.
-            T_nodes: Temperature at input mesh nodes, shape (n_input_nodes,).
-            entry:   Cache entry built by `_build_reduced_functionals`, now
-                     evaluated at (rho, source).
+        Thermal compliance, identification error and the cache entry evaluated
+        at (rho, source).
     """
     global _ADJOINT_KERNELS_COMPILED
     args = (
@@ -432,6 +447,7 @@ def _replay_heat(
         dirichlet_values_vals,
         neumann_mask_vals,
         neumann_values_vals,
+        target_temp,
     )
     params = (k_max, p_exp)
     key = _setup_cache_key(*args, params=params)
@@ -453,21 +469,17 @@ def _replay_heat(
     has_source = fd_to_input_cells < len(source_values)
     source_fn.dat.data[has_source] = source_values[fd_to_input_cells[has_source]]
 
-    # Replaying the tape recomputes every block, so the temperature is read
-    # back from the solve's output without a second replay.
+    # Replaying Chat recomputes every block, including the misfit assembly.
     J = entry["Chat"]([rho_fn, source_fn])
-    T_fd = entry["That"].functional.block_variable.saved_output.dat.data_ro
-    T_nodes = mpi.gather_by_index(
-        MPI.COMM_WORLD, entry["fd_to_input_nodes"], T_fd, len(pts)
-    )
-    return float(J), T_nodes, entry
+    I_err = entry["Ihat"].functional.block_variable.saved_output
+    return float(J), float(I_err), entry
 
 
 def _gradient_pair(
-    reduced_functional: Any, entry: dict[str, Any], n_cells: int, adj_input: Any = 1.0
+    reduced_functional: Any, entry: dict[str, Any], n_cells: int
 ) -> tuple[np.ndarray, np.ndarray]:
     """(d/drho, d/dsource) from one adjoint sweep, mapped to input cell order."""
-    d_rho, d_source = reduced_functional.derivative(adj_input=adj_input)
+    d_rho, d_source = reduced_functional.derivative()
     fd_to_input_cells = entry["fd_to_input_cells"]
     return tuple(
         mpi.gather_by_index(MPI.COMM_WORLD, fd_to_input_cells, d.dat.data_ro, n_cells)
@@ -475,17 +487,17 @@ def _gradient_pair(
     )
 
 
-def _objectives(*args: Any) -> tuple[float, np.ndarray]:
-    """Thermal compliance and the temperature at the input nodes.
+def _objectives(*args: Any) -> tuple[float, float]:
+    """Thermal compliance and identification error.
 
     ``args`` are those of `_replay_heat`.
     """
-    J_val, T_nodes, _ = _replay_heat(*args)
-    return J_val, T_nodes
+    J_val, I_val, _ = _replay_heat(*args)
+    return J_val, I_val
 
 
 def _gradients(
-    target_temp: np.ndarray, cot_compliance: float, cot_id_error: float, *args: Any
+    cot_compliance: float, cot_id_error: float, *args: Any
 ) -> tuple[np.ndarray, np.ndarray]:
     """Cotangent-weighted gradients w.r.t. rho and source, in input cell order.
 
@@ -496,26 +508,11 @@ def _gradients(
     grad_rho = np.zeros(n_cells)
     grad_source = np.zeros(n_cells)
 
-    if cot_compliance != 0.0:
-        dC_drho, dC_dsource = _gradient_pair(entry["Chat"], entry, n_cells)
-        grad_rho += dC_drho * cot_compliance
-        grad_source += dC_dsource * cot_compliance
-
-    # mosaic-intervention: nodal-misfit-seed
-    if cot_id_error != 0.0:
-        # I = Σ_nodes (T - T_target)², so the temperature adjoint is seeded
-        # with dI/dT = 2(T - T_target) at the nodes that have a target value.
-        fd_to_input_nodes = entry["fd_to_input_nodes"]
-        has_target = fd_to_input_nodes < len(target_temp)
-        T_fd = entry["That"].functional.block_variable.saved_output.dat.data_ro
-        dI_dT = Cofunction(entry["V"].dual())
-        dI_dT.dat.data[has_target] = 2.0 * (
-            T_fd[has_target] - target_temp[fd_to_input_nodes[has_target]]
-        )
-        dI_drho, dI_dsource = _gradient_pair(entry["That"], entry, n_cells, dI_dT)
-        grad_rho += dI_drho * cot_id_error
-        grad_source += dI_dsource * cot_id_error
-    # mosaic-intervention-end: nodal-misfit-seed
+    for name, cot in (("Chat", cot_compliance), ("Ihat", cot_id_error)):
+        if cot != 0.0:
+            d_rho, d_source = _gradient_pair(entry[name], entry, n_cells)
+            grad_rho += d_rho * cot
+            grad_source += d_source * cot
 
     return grad_rho, grad_source
 
@@ -537,6 +534,7 @@ def _unpack(inputs: InputSchema) -> tuple[Any, ...]:
     cells = np.asarray(hm.faces[: hm.n_faces], dtype=np.int64)
     rho_values = np.asarray(inputs.rho[: hm.n_faces], dtype=np.float64)
     source_values = np.asarray(inputs.source[: hm.n_faces], dtype=np.float64)
+    target_temp = np.asarray(inputs.target_temperature[: hm.n_points], dtype=np.float64)
 
     bc = inputs.boundary_conditions
     dm = np.asarray(bc.dirichlet.mask if bc.dirichlet else [])
@@ -550,7 +548,7 @@ def _unpack(inputs: InputSchema) -> tuple[Any, ...]:
     vv = np.asarray(
         bc.neumann.values if bc.neumann else np.zeros((0, 1)), dtype=np.float64
     )
-    return (rho_values, source_values, pts, cells, dm, dv, vm, vv)
+    return (rho_values, source_values, pts, cells, dm, dv, vm, vv, target_temp)
 
 
 # ---------------------------------------------------------------------------
@@ -571,6 +569,7 @@ def _transient_heat(
     dv: np.ndarray,
     vm: np.ndarray,
     vv: np.ndarray,
+    target_temp: np.ndarray,
     cot_compliance: float = 0.0,
     cot_id_error: float = 0.0,
 ) -> tuple[float, float, np.ndarray, np.ndarray]:
@@ -672,41 +671,27 @@ def _transient_heat(
         LinearVariationalProblem(a, L, T_new, bcs=bcs, constant_jacobian=True),
         solver_parameters=_SOLVER_PARAMETERS,
     )
+    misfit_form = _nodal_misfit_form(T_old, fd_nodes, target_temp)
     loop = tape.timestepper(iter(range(steps))) if checkpointed else range(steps)
-    for _ in loop:
+    for step in loop:
         solver.solve()
         T_old.assign(T_new)
+        if step == steps - 1:
+            # Record both outputs and their weighted sum in the final timestep.
+            # A checkpointed tape allows only one adjoint sweep per recording.
+            C = assemble(flux)
+            I_err = assemble(misfit_form)
+            objective = cot_compliance * C + cot_id_error * I_err
     pause_annotation()
-    C = assemble(flux)
-
-    # mosaic-intervention: nodal-misfit-seed
-    T_fd = T_old.dat.data_ro.copy()
-    T_tgt = np.asarray(inputs.target_temperature, dtype=np.float64)
-    has_target = fd_nodes < len(T_tgt)
-    misfit = np.zeros_like(T_fd)
-    misfit[has_target] = T_fd[has_target] - T_tgt[fd_nodes[has_target]]
-    I_val = float(np.sum(misfit**2))
-    # mosaic-intervention-end: nodal-misfit-seed
 
     d_rho, d_source = np.zeros(n_cells), np.zeros(n_cells)
     if want_gradient:
-        # One adjoint sweep for L = c_C C + c_I I, seeded at the final temperature:
-        # C is linear in it (dC/dT = (q_n, v)_{Gamma_N}) and I is the nodal misfit.
-        # (A checkpointed tape allows one sweep per recording, so the two outputs
-        # cannot take separate sweeps.)
-        dC_dT = assemble(derivative(flux, T_old))
-        seed = Cofunction(V.dual())
-        # mosaic-intervention: nodal-misfit-seed
-        seed.dat.data[:] = (
-            cot_id_error * 2.0 * misfit + cot_compliance * dC_dT.dat.data_ro
-        )
-        # mosaic-intervention-end: nodal-misfit-seed
         controls = [Control(rho_fn), Control(source_fn)]
-        g = ReducedFunctional(T_old, controls, tape=tape).derivative(adj_input=seed)
+        g = ReducedFunctional(objective, controls, tape=tape).derivative()
         d_rho[fd_cells] = g[0].dat.data_ro
         d_source[fd_cells] = g[1].dat.data_ro
     tape.clear_tape()
-    return float(C), I_val, d_rho, d_source
+    return float(C), float(I_err), d_rho, d_source
 
 
 # ---------------------------------------------------------------------------
@@ -731,15 +716,11 @@ def apply(inputs: InputSchema) -> OutputSchema:
         )
 
     args = (*_unpack(inputs), inputs.k_max, inputs.p_exp)
-    J_val, T_nodes = mpi.run(_objectives, *args, processes=_processes(args))
-
-    target_temp = np.asarray(inputs.target_temperature, dtype=np.float64)
-    n = min(len(T_nodes), len(target_temp))
-    id_error = np.float32(np.sum((T_nodes[:n] - target_temp[:n]) ** 2))
+    J_val, I_val = mpi.run(_objectives, *args, processes=_processes(args))
 
     return OutputSchema(
         thermal_compliance=np.float32(J_val),
-        identification_error=id_error,
+        identification_error=np.float32(I_val),
     )
 
 
@@ -751,10 +732,8 @@ def vector_jacobian_product(
 ) -> dict[str, Any]:
     """VJP via firedrake-adjoint: gradients of both objectives scaled by cotangents.
 
-    Supports differentiation through:
-        rho, source → thermal_compliance    (one adjoint sweep of ``Chat``)
-        rho, source → identification_error  (one adjoint sweep of ``That``,
-                                             seeded with dI/dT)
+    The steady solve takes one sweep per nonzero cotangent (Chat or Ihat).
+    The transient solve differentiates the weighted sum in a single sweep.
 
     Args:
         inputs: Validated InputSchema.
@@ -794,7 +773,6 @@ def vector_jacobian_product(
     args = (*_unpack(inputs), inputs.k_max, inputs.p_exp)
     grad_rho, grad_source = mpi.run(
         _gradients,
-        np.asarray(inputs.target_temperature, dtype=np.float64),
         float(cotangent_vector.get("thermal_compliance", 0.0)),
         float(cotangent_vector.get("identification_error", 0.0)),
         *args,
