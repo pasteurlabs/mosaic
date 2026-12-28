@@ -1,0 +1,13 @@
+name: octagon_navier_stokes_grid
+version: "0.1.0"
+description: >
+  Two-dimensional periodic Navier-Stokes with octagonal Fourier support,
+  alternating shifted grids and an integrating factor multistep scheme.
+build_config:
+  base_image: "nvidia/cuda:12.6.3-runtime-ubuntu24.04"
+  package_data:
+    - ["./mosaic_shared", "/tesseract/mosaic_shared"]
+    - ["./octagon.py", "/tesseract/octagon.py"]
+env:
+  XLA_PYTHON_CLIENT_PREALLOCATE: "false"
+  XLA_PYTHON_CLIENT_MEM_FRACTION: "0.95"
