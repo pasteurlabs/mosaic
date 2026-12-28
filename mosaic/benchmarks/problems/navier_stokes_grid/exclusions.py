@@ -112,6 +112,7 @@ PICT_PISO_SPLITTING_FLOOR = Exclusion(
 _OBSTACLE_GATE = {
     "jax_cfd": JAX_CFD_NO_OBSTACLE,
     "exponax": EXPONAX_PERIODIC_ONLY,
+    "octagon": EXPONAX_PERIODIC_ONLY,
 }
 
 

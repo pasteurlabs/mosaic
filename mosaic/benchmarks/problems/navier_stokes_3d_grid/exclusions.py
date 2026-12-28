@@ -34,6 +34,16 @@ OPENFOAM_NON_DIFFERENTIABLE_OPT = Exclusion(
 
 def register(problem: Problem) -> None:
     """Apply every ns-3d-grid exclusion via :meth:`Problem.exclude`."""
+    for suite in ("forward", "cost", "gradient", "optimization"):
+        problem.exclude(
+            suite,
+            {
+                "octagon": Exclusion(
+                    ExclusionCategory.CATEGORICAL,
+                    "Octagon evolves scalar vorticity on a 2-D periodic grid and has no 3-D vortex stretching term",
+                )
+            },
+        )
     problem.exclude("cost/vjp_cost", {"openfoam": OPENFOAM_NO_VJP})
     problem.exclude("gradient", {"openfoam": OPENFOAM_NON_DIFFERENTIABLE_GRAD})
     problem.exclude("optimization", {"openfoam": OPENFOAM_NON_DIFFERENTIABLE_OPT})

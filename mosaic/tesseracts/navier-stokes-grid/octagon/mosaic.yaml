@@ -1,0 +1,39 @@
+name: "Octagon"
+backend: jax
+family: spectral
+scheme: "Spectral, alternating phase shifts with integrating factors"
+discretization: Spectral
+numerics: "RK4 startup, five-step multistep"
+ad_strategy: autodiff
+differentiable: true
+gradient_method: >
+  JAX reverse-mode autodiff through the Fourier operators, startup and
+  multistep recurrence. Each VJP replays the trajectory without output
+  snapshots and reuses compiled functions for matching shapes.
+uses_gpu: true
+internal_dtype: float32
+doc_url: "https://github.com/Suanimath/General-Problems/tree/ece2933/turbulence-closure/02-cross-disciplinary/experiments/mosaic3"
+abstraction: kernel-toolkit
+interventions:
+  - id: phase-quadrature
+    title: Uses octagonal support and alternating quadrature shifts
+    level: L2
+    necessity: choice
+    tuned: true
+    what: >
+      Keep the modes strictly inside the square Nyquist limit and the
+      diamond |kx| + |ky| < 2N/3. Alternate two opposite quarter-cell
+      shifts to suppress single-axis aliases over pairs of half steps.
+    why:
+      ns-2d-kolmogorov:
+        consequences: [inaccurate-forward]
+        symptom: >
+          The disk cutoff loses more near-axis modes and gives a larger
+          median final error at 64 squared in the original CUDA comparison.
+        notes: >
+          These public seeds were used to develop the scheme. The two
+          quadratures cancel aliases exactly only at identical states.
+        evidence: >
+          https://github.com/Suanimath/General-Problems/blob/ece2933/turbulence-closure/02-cross-disciplinary/experiments/mosaic3/README.md
+    provenance: contributor
+deviations: []

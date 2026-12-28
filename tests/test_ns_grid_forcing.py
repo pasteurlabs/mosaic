@@ -38,6 +38,7 @@ _SOLVERS = {
     "ins-jl": ("ins_jl_navier_stokes_grid:latest", {}),
     "pict": ("pict_navier_stokes_grid:latest", {}),
     "exponax": ("exponax_navier_stokes_grid:latest", {}),
+    "octagon": ("octagon_navier_stokes_grid:latest", {}),
 }
 
 _OPENFOAM = "openfoam_navier_stokes_grid:latest"
