@@ -2,7 +2,7 @@
 #    uv export --frozen --color never --no-emit-project --no-hashes
 absl-py==2.5.1
     # via optax
-aiobotocore==3.10.0
+aiobotocore==3.11.0
     # via s3fs
 aiohappyeyeballs==2.7.1
     # via aiohttp
@@ -33,7 +33,7 @@ attrs==26.1.0
     #   aiohttp
     #   jsonschema
     #   referencing
-botocore==1.43.117
+botocore==1.44.23
     # via aiobotocore
 cachetools==7.3.6
     # via mlflow-skinny
@@ -55,7 +55,7 @@ colorama==0.4.6 ; sys_platform == 'win32'
     # via typer
 cryptography==51.0.1
     # via google-auth
-databricks-sdk==0.178.0
+databricks-sdk==0.180.0
     # via mlflow-skinny
 debugpy==1.8.22
     # via tesseract-core
@@ -95,7 +95,7 @@ jax==0.10.2 ; python_full_version < '3.12'
     #   mosaic-bench
     #   optax
     #   tesseract-jax
-jax==0.12.1 ; python_full_version >= '3.12'
+jax==0.12.2 ; python_full_version >= '3.12'
     # via
     #   mosaic-bench
     #   optax
@@ -104,7 +104,7 @@ jaxlib==0.10.2 ; python_full_version < '3.12'
     # via
     #   jax
     #   optax
-jaxlib==0.12.1 ; python_full_version >= '3.12'
+jaxlib==0.12.2 ; python_full_version >= '3.12'
     # via
     #   jax
     #   optax
@@ -220,14 +220,14 @@ pydantic==2.14.4
     #   typer
 pydantic-core==2.50.5
     # via pydantic
-pygments==2.21.0
+pygments==2.21.1
     # via rich
 python-dateutil==2.9.0.post0
     # via
     #   aiobotocore
     #   botocore
     #   pandas
-python-dotenv==1.2.4
+python-dotenv==1.2.5
     # via mlflow-skinny
 python-multipart==0.0.37
     # via mlflow-skinny
@@ -253,7 +253,11 @@ rich==15.0.0
     #   mosaic-bench
     #   tesseract-core
     #   typer
-rpds-py==2026.9.1
+rpds-py==2026.9.1 ; python_full_version < '3.12'
+    # via
+    #   jsonschema
+    #   referencing
+rpds-py==2026.12.2 ; python_full_version >= '3.12'
     # via
     #   jsonschema
     #   referencing
@@ -267,10 +271,7 @@ scipy==1.17.1 ; python_full_version < '3.12'
     #   jaxlib
     #   mosaic-bench
 scipy==1.18.1 ; python_full_version >= '3.12'
-    # via
-    #   jax
-    #   jaxlib
-    #   mosaic-bench
+    # via mosaic-bench
 shellingham==1.5.4
     # via typer
 six==1.17.0
